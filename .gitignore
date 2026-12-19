@@ -1,0 +1,5 @@
+# Local-only deployment notes
+/DEPLOYMENT.local.md
+# Python bytecode
+__pycache__/
+*.pyc
