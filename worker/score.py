@@ -428,8 +428,8 @@ def score_extra_keys():
 
 def save_insights(conn, call, ins, flags, model):
     q(conn, "delete from v_pbx_ci_insights where call_uuid=%s", (call["uuid"],))
-    q(conn, "insert into v_pbx_ci_insights (uuid, domain_uuid, call_uuid, summary, topic, resolved, issues, action_items, outcomes, flags, model)"
-            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+    q(conn, "insert into v_pbx_ci_insights (uuid, domain_uuid, call_uuid, summary, topic, resolved, issues, action_items, outcomes, flags, model, insert_date, update_date)"
+            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now())",
       (new_uuid(), call["domain_uuid"], call["uuid"], ins["summary"], ins["topic"], ins["resolved"], json.dumps(ins["issues"]),
        json.dumps(ins["action_items"]), json.dumps(ins["outcomes"]),
        json.dumps([f for f in flags if f["type"] in ("invalid_insight",) or f.get("field")]), model))
@@ -483,8 +483,8 @@ def process(conn, call, settings, key, chat_fn=openrouter.chat, rescore=False):
     avg_a, avg_c, delta = grading.sentiment_averages(sent)
     score_uuid = new_uuid()
     q(conn, "insert into v_pbx_ci_scores (uuid, domain_uuid, call_uuid, questionnaire_uuid, model, total_score, result, flags, grade, rubric_version,"
-            " agent_extension, call_start, reviewed_at, reviewed_by, sentiment_agent_avg, sentiment_cust_avg, sentiment_cust_delta)"
-            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            " agent_extension, call_start, reviewed_at, reviewed_by, sentiment_agent_avg, sentiment_cust_avg, sentiment_cust_delta, insert_date, update_date)"
+            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now())",
       (score_uuid, call["domain_uuid"], call["uuid"], qn["uuid"], model, total, json.dumps(result or {}), json.dumps(flags),
        grading.grade_for(total), grading.rubric_version(qn["definition"]), call.get("agent_extension"), call.get("start_stamp"),
        (old or {}).get("reviewed_at"), (old or {}).get("reviewed_by"), avg_a, avg_c, delta))

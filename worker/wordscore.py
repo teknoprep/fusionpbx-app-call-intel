@@ -161,8 +161,8 @@ def apply_to_call(conn, call, tr=None, rules=None):
         upd = {str(r["uuid"]): r.get("update_date") for r in rules}
         q(conn, "delete from v_pbx_ci_word_results where call_uuid=%s", (call["uuid"],))
         for r in results:
-            q(conn, "insert into v_pbx_ci_word_results (uuid, domain_uuid, call_uuid, rule_uuid, used, hit_count, hits, points, weight, applicable, rule_update_date)"
-                    " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            q(conn, "insert into v_pbx_ci_word_results (uuid, domain_uuid, call_uuid, rule_uuid, used, hit_count, hits, points, weight, applicable, rule_update_date, insert_date, update_date)"
+                    " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now())",
               (new_uuid(), call["domain_uuid"], call["uuid"], r["rule_uuid"], r["used"], r["hit_count"], json.dumps(r["hits"]),
                r["points"], r["weight"], r["applicable"], upd.get(r["rule_uuid"])))
         sc = one(conn, "select uuid from v_pbx_ci_scores where call_uuid=%s order by insert_date desc limit 1", (call["uuid"],))
@@ -170,8 +170,8 @@ def apply_to_call(conn, call, tr=None, rules=None):
             return {"rules": len(results), "used": sum(1 for r in results if r["used"]), "score": False}
         q(conn, "delete from v_pbx_ci_score_items where score_uuid=%s and item_key like 'word:%%'", (sc["uuid"],))
         for it in to_items(results):
-            q(conn, "insert into v_pbx_ci_score_items (uuid, domain_uuid, score_uuid, call_uuid, item_key, answer, points, weight, applicable, evidence, evidence_t)"
-                    " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            q(conn, "insert into v_pbx_ci_score_items (uuid, domain_uuid, score_uuid, call_uuid, item_key, answer, points, weight, applicable, evidence, evidence_t, insert_date)"
+                    " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())",
               (new_uuid(), call["domain_uuid"], sc["uuid"], call["uuid"], it["item_key"], it["answer"], it["points"], it["weight"],
                it["applicable"], it["evidence"], it["evidence_t"]))
         items = q(conn, "select points, weight, applicable from v_pbx_ci_score_items where score_uuid=%s", (sc["uuid"],))

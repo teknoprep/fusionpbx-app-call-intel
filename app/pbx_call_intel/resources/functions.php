@@ -17,7 +17,7 @@ function pci_is_uuid($v) { return is_string($v) && preg_match('/^[0-9a-f]{8}-[0-
 function pci_audit($database, $domain_uuid, $action, $object, $detail = []) {
 	$actor = $_SESSION['username'] ?? 'unknown';
 	$database->execute(
-		"insert into v_pbx_ci_audit (uuid, domain_uuid, actor, action, object, detail) values (:u, :d, :a, :ac, :o, cast(:det as jsonb))",
+		"insert into v_pbx_ci_audit (uuid, domain_uuid, actor, action, object, detail, insert_date, update_date) values (:u, :d, :a, :ac, :o, cast(:det as jsonb), now(), now())",
 		['u' => pci_uuid(), 'd' => $domain_uuid, 'a' => $actor, 'ac' => $action, 'o' => $object, 'det' => json_encode($detail)]
 	);
 }
@@ -25,7 +25,9 @@ function pci_audit($database, $domain_uuid, $action, $object, $detail = []) {
 function pci_settings($database, $domain_uuid) {
 	$row = $database->select("select * from v_pbx_ci_settings where domain_uuid = :d", ['d' => $domain_uuid], 'row');
 	if (empty($row)) {
-		$database->execute("insert into v_pbx_ci_settings (uuid, domain_uuid) values (:u, :d) on conflict (domain_uuid) do nothing", ['u' => pci_uuid(), 'd' => $domain_uuid]);
+		$database->execute("insert into v_pbx_ci_settings (uuid, domain_uuid, enabled, min_duration_s, retention_days, transcribe_model_primary, transcribe_model_secondary, score_model_primary, score_model_secondary, api_key_ref, monthly_cost_cap_usd, agent_channel, internal_numbers, voice_profiles_enabled, voice_match_threshold, voice_min_samples, agent_person_ai, insert_date, update_date)
+			values (:u, :d, false, 60, 90, :tp, :ts, :sp, :ss, :ak, 0, 0, :inn, false, 0.80, 3, false, now(), now())",
+			['u' => pci_uuid(), 'd' => $domain_uuid, 'tp' => 'nvidia/nemotron-3.5-transcribe', 'ts' => 'deepgram/nova-3', 'sp' => 'anthropic/claude-haiku-5.5', 'ss' => '', 'ak' => 'OPENROUTER_API_KEY', 'inn' => '']);
 		$row = $database->select("select * from v_pbx_ci_settings where domain_uuid = :d", ['d' => $domain_uuid], 'row');
 	}
 	return $row;
@@ -53,7 +55,7 @@ function pci_seed_questionnaire($database, $domain_uuid) {
 	$n = $database->select("select count(*) from v_pbx_ci_questionnaires where domain_uuid = :d", ['d' => $domain_uuid], 'column');
 	if ((int)$n === 0) {
 		$q = pci_default_questionnaire();
-		$database->execute("insert into v_pbx_ci_questionnaires (uuid, domain_uuid, name, definition) values (:u, :d, :n, cast(:j as jsonb))",
+		$database->execute("insert into v_pbx_ci_questionnaires (uuid, domain_uuid, name, definition, enabled, insert_date, update_date) values (:u, :d, :n, cast(:j as jsonb), true, now(), now())",
 			['u' => pci_uuid(), 'd' => $domain_uuid, 'n' => $q['name'], 'j' => json_encode($q)]);
 	}
 }

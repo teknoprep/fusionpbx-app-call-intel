@@ -2,7 +2,7 @@
 
 A standalone FusionPBX add-on (`app/pbx_call_intel`) plus a Python worker that transcribes recorded calls, labels speakers, scores calls against a configurable questionnaire, measures tone and sentiment, extracts call analytics, and provides a web UI for review, reporting, data mining and alerts.
 
-This is an independent project, not part of FusionPBX core. It uses its own `v_pbx_ci_*` tables and menu/permission rows and never modifies existing FusionPBX tables or recordings.
+This is an independent project, not part of FusionPBX core. It uses its own `v_pbx_ci_*` tables (declared in `app_config.php`) and never modifies existing FusionPBX tables or recordings.
 
 ## Features
 
@@ -22,7 +22,7 @@ This is an independent project, not part of FusionPBX core. It uses its own `v_p
 ## Repository layout
 
 ```
-app/pbx_call_intel/        FusionPBX PHP app, resources and SQL migrations
+app/pbx_call_intel/        FusionPBX PHP app: schema and permissions in app_config.php, menu in app_menu.php
 worker/                    Python worker, providers, backfill and maintenance scripts
 deploy/                    systemd units, key helper and sudoers rule
 tests/                     Mocked worker unit tests and CLI render harness
@@ -47,15 +47,15 @@ tests/                     Mocked worker unit tests and CLI render harness
    find /var/www/fusionpbx/app/pbx_call_intel -type f -exec chmod 644 {} +
    ```
 
-2. Apply the SQL migrations in order with `psql` against the FusionPBX database:
+2. In FusionPBX go to **Advanced → Upgrade** and run **Schema** (creates/updates this app's `v_pbx_ci_*` tables from `$apps[$x]['db']` in `app_config.php`), then run **Menu Defaults** and **Permission Defaults** so the `pbx_call_intel_*` permissions and the AI Call Analysis menu are created from `app_menu.php`. The equivalent CLI commands are:
 
    ```bash
-   for f in app/pbx_call_intel/resources/sql/*.sql; do
-     psql -v ON_ERROR_STOP=1 -f "$f"
-   done
+   php /var/www/fusionpbx/core/upgrade/upgrade.php --schema
+   php /var/www/fusionpbx/core/upgrade/upgrade.php --menu default
+   php /var/www/fusionpbx/core/upgrade/upgrade.php --permissions default
    ```
 
-   The migrations are idempotent, create only `v_pbx_ci_*` tables/columns, and add this app's menu items, permissions and languages. Review them before applying to a production system.
+   There are no SQL files in this project.
 
 3. Install the worker:
 
@@ -98,7 +98,7 @@ tests/                     Mocked worker unit tests and CLI render harness
 - Calls shorter than 60 seconds are skipped. Internal calls are identified by extension or the domain's internal-number list and are not scored.
 - The worker is safe to run on multiple nodes against one database: it uses advisory locks and atomic state changes.
 - AI providers sit behind `worker/providers/openrouter.py`; model names and the monthly spend cap are domain settings.
-- The PHP pages call `check_auth.php` and use the `pbx_call_intel_*` permissions created by the migrations.
+- The PHP pages call `check_auth.php` and use the `pbx_call_intel_*` permissions declared in `app_config.php` (`$apps[$x]['permissions']`).
 
 ## Main pages
 

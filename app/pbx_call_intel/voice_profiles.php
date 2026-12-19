@@ -25,8 +25,12 @@
 			$ext = $_POST['build_ext'];
 			$known = $database->select("select 1 from v_pbx_ci_calls where domain_uuid = :d and agent_extension = :e limit 1", ['d' => $domain_uuid, 'e' => $ext], 'column');
 			if ($known) {
-				$database->execute("insert into v_pbx_ci_voice_profiles (uuid, domain_uuid, extension, samples, status) values (:u, :d, :e, 0, 'requested')
-					on conflict (domain_uuid, extension) do update set status = 'requested', update_date = now()", ['u' => pci_uuid(), 'd' => $domain_uuid, 'e' => $ext]);
+				$vp = $database->select("select uuid from v_pbx_ci_voice_profiles where domain_uuid = :d and extension = :e", ['d' => $domain_uuid, 'e' => $ext], 'column');
+				if ($vp) {
+					$database->execute("update v_pbx_ci_voice_profiles set status = 'requested', detail = null, update_date = now() where uuid = :u", ['u' => $vp]);
+				} else {
+					$database->execute("insert into v_pbx_ci_voice_profiles (uuid, domain_uuid, extension, samples, status, detail, confirmed, insert_date, update_date) values (:u, :d, :e, 0, 'requested', null, false, now(), now())", ['u' => pci_uuid(), 'd' => $domain_uuid, 'e' => $ext]);
+				}
 				pci_audit($database, $domain_uuid, 'voice_profile_build', $ext, ['extension' => $ext, 'requested' => true]);
 				message::add('Build requested; the worker picks it up within a minute');
 			}

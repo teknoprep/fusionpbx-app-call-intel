@@ -76,7 +76,7 @@
 			elseif ($len > 4000) { message::add('Note is too long (max 4000 characters)', 'negative'); }
 			else {
 				$by = $_SESSION['username'] ?? 'unknown'; $nid = pci_uuid();
-				$database->execute("insert into v_pbx_ci_call_notes (uuid, domain_uuid, call_uuid, note, author) values (:u, :d, :c, :n, :a)", ['u' => $nid, 'd' => $domain_uuid, 'c' => $id, 'n' => $note, 'a' => $by]);
+				$database->execute("insert into v_pbx_ci_call_notes (uuid, domain_uuid, call_uuid, note, author, insert_date, update_date) values (:u, :d, :c, :n, :a, now(), now())", ['u' => $nid, 'd' => $domain_uuid, 'c' => $id, 'n' => $note, 'a' => $by]);
 				pci_audit($database, $domain_uuid, 'call_note_add', 'v_pbx_ci_call_notes:' . $nid, ['call' => $id, 'author' => $by, 'length' => $len]);
 				message::add('Note added');
 			}

@@ -215,7 +215,7 @@ def save_speakers(conn, call, stats, names):
             for s in stats:
                 n = names.get(s["speaker_key"]) or {}
                 cur.execute("insert into v_pbx_ci_call_speakers (uuid, domain_uuid, call_uuid, speaker_key, display_name, name_source, confidence,"
-                            " evidence, evidence_ts, side, channel, word_count, seconds, first_ts, last_ts) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                            " evidence, evidence_ts, side, channel, word_count, seconds, first_ts, last_ts, insert_date, update_date) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now())",
                             (new_uuid(), call["domain_uuid"], call["uuid"], s["speaker_key"], n.get("name"), n.get("source"), n.get("confidence"),
                              n.get("evidence"), n.get("evidence_ts"), s["side"], s["channel"], s["word_count"], s["seconds"], s["first_ts"], s["last_ts"]))
             conn.commit()

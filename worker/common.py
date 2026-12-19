@@ -59,14 +59,14 @@ def new_uuid():
 
 
 def audit(conn, domain_uuid, action, obj, detail=None, actor="pbx-ci-worker"):
-    q(conn, "insert into v_pbx_ci_audit (uuid, domain_uuid, actor, action, object, detail) values (%s,%s,%s,%s,%s,%s)",
+    q(conn, "insert into v_pbx_ci_audit (uuid, domain_uuid, actor, action, object, detail, insert_date, update_date) values (%s,%s,%s,%s,%s,%s,now(),now())",
       (new_uuid(), domain_uuid, actor, action, obj, json.dumps(detail or {})))
 
 
 def record_usage(conn, domain_uuid, call_uuid, kind, model, provider, tokens_in=None, tokens_out=None,
                  audio_seconds=None, cost=0.0):
-    q(conn, "insert into v_pbx_ci_usage (uuid, domain_uuid, call_uuid, kind, model, provider, tokens_in, tokens_out, audio_seconds, cost_usd)"
-            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+    q(conn, "insert into v_pbx_ci_usage (uuid, domain_uuid, call_uuid, kind, model, provider, tokens_in, tokens_out, audio_seconds, cost_usd, insert_date, update_date)"
+            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now())",
       (new_uuid(), domain_uuid, call_uuid, kind, model, provider, tokens_in, tokens_out, audio_seconds, cost or 0))
 
 

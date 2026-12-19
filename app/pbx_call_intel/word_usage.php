@@ -56,8 +56,8 @@
 					if ($nrules >= 100) { $err = 'At most 100 word rules'; }
 					else {
 						$rid = pci_uuid();
-						$database->execute("insert into v_pbx_ci_word_rules (uuid, domain_uuid, name, phrases, scope, used_points, weight, enabled)
-							values (:u, :d, :n, cast(:p as jsonb), :s, :up, :w, :e)",
+						$database->execute("insert into v_pbx_ci_word_rules (uuid, domain_uuid, name, phrases, scope, used_points, weight, enabled, insert_date, update_date)
+							values (:u, :d, :n, cast(:p as jsonb), :s, :up, :w, :e, now(), now())",
 							['u' => $rid, 'd' => $domain_uuid, 'n' => $f['name'], 'p' => $pj, 's' => $f['scope'], 'up' => $f['used_points'], 'w' => $f['weight'], 'e' => $f['enabled'] ? 'true' : 'false']);
 					}
 				} else {

@@ -132,8 +132,8 @@ def save_answers(conn, call, rows, flags, model):
         try:
             cur.execute("delete from v_pbx_ci_dm_answers where call_uuid=%s and domain_uuid=%s", (call["uuid"], call["domain_uuid"]))
             for r in rows:
-                cur.execute("insert into v_pbx_ci_dm_answers (uuid, domain_uuid, question_uuid, call_uuid, answer, evidence, reason, model, flags)"
-                            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                cur.execute("insert into v_pbx_ci_dm_answers (uuid, domain_uuid, question_uuid, call_uuid, answer, evidence, reason, model, flags, insert_date, update_date)"
+                            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now())",
                             (new_uuid(), call["domain_uuid"], r["question_uuid"], call["uuid"], r["answer"], json.dumps(r["evidence"]),
                              r["reason"], model, json.dumps(by_q.get(r["question_uuid"], []))))
             conn.commit()

@@ -99,8 +99,8 @@ def process(conn, call, settings, key, call_fn=openrouter.transcribe):
         ach, asrc = channel_default(settings.get("agent_channel")), "settings"
         smap, note = toneextras.apply_roles(n["words"], chs, ach), "roles per word from stereo channels"
     q(conn, "delete from v_pbx_ci_transcripts where call_uuid=%s", (call["uuid"],))   # our own table: replace on re-run
-    q(conn, "insert into v_pbx_ci_transcripts (uuid, domain_uuid, call_uuid, words, segments, speaker_map, text, language, model, provider, fallback_reason, speaker_map_note, agent_channel, agent_channel_source)"
-            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+    q(conn, "insert into v_pbx_ci_transcripts (uuid, domain_uuid, call_uuid, words, segments, speaker_map, text, language, model, provider, fallback_reason, speaker_map_note, agent_channel, agent_channel_source, insert_date, update_date)"
+            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now())",
       (new_uuid(), call["domain_uuid"], call["uuid"], json.dumps(n["words"]), json.dumps(n["segments"]), json.dumps(smap),
        n["text"], n["language"], model, "openrouter", reason, note, ach, asrc))
     cost = transcribe_cost(n.get("usage"), model, float(call["duration_s"] or 0))

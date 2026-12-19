@@ -59,8 +59,8 @@ def update_sentiment_quarters(conn, call):
         return None
     a, c = r["agent"], r["customer"]
     q(conn, "insert into v_pbx_ci_sentiment_q (uuid, domain_uuid, call_uuid, agent_q1, agent_q2, agent_q3, agent_q4, agent_overall,"
-            " customer_q1, customer_q2, customer_q3, customer_q4, customer_overall, trend, trend_delta)"
-            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            " customer_q1, customer_q2, customer_q3, customer_q4, customer_overall, trend, trend_delta, insert_date)"
+            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())",
       (new_uuid(), call["domain_uuid"], call["uuid"], *a["q"], a["overall"], *c["q"], c["overall"], r["trend"], r["trend_delta"]))
     return r
 
@@ -118,8 +118,8 @@ def update_categories(conn, call, agent_channel=0):
     roles = toneextras.word_roles(words, tr["speaker_map"] or {}, energy, toneextras.call_agent_channel(conn, call["uuid"], agent_channel))
     found = categorise(cats, words, roles)
     for c, m in found:
-        q(conn, "insert into v_pbx_ci_call_categories (uuid, domain_uuid, call_uuid, category_uuid, name, alert, match_count, matches)"
-                " values (%s,%s,%s,%s,%s,%s,%s,%s)",
+        q(conn, "insert into v_pbx_ci_call_categories (uuid, domain_uuid, call_uuid, category_uuid, name, alert, match_count, matches, insert_date)"
+                " values (%s,%s,%s,%s,%s,%s,%s,%s,now())",
           (new_uuid(), call["domain_uuid"], call["uuid"], c["uuid"], c["name"], bool(c["alert"]), len(m), json.dumps(m[:50])))
     return len(found)
 

@@ -38,9 +38,14 @@ def generate(conn, call_uuid):
     cats = q(conn, "select name, alert, match_count from v_pbx_ci_call_categories where call_uuid=%s", (call_uuid,))
     rules = evaluate(call, score, ins, sq, cats)
     for rule, detail in rules.items():
-        q(conn, "insert into v_pbx_ci_alerts (uuid, domain_uuid, call_uuid, rule, severity, detail) values (%s,%s,%s,%s,%s,%s) "
-                "on conflict (call_uuid, rule) do update set detail=excluded.detail, severity=excluded.severity, updated_at=now()",
-          (new_uuid(), call["domain_uuid"], call_uuid, rule, SEVERITY[rule], json.dumps(detail)))
+        ex = one(conn, "select uuid from v_pbx_ci_alerts where call_uuid=%s and rule=%s", (call_uuid, rule))
+        if ex:
+            q(conn, "update v_pbx_ci_alerts set detail=%s, severity=%s, updated_at=now() where uuid=%s",
+              (json.dumps(detail), SEVERITY[rule], ex["uuid"]))
+        else:
+            q(conn, "insert into v_pbx_ci_alerts (uuid, domain_uuid, call_uuid, rule, severity, state, detail, created_at, updated_at) "
+                    "values (%s,%s,%s,%s,%s,'new',%s,now(),now())",
+              (new_uuid(), call["domain_uuid"], call_uuid, rule, SEVERITY[rule], json.dumps(detail)))
     q(conn, "delete from v_pbx_ci_alerts where call_uuid=%s and state='new' and not (rule = any(%s))", (call_uuid, list(rules)))
     return rules
 

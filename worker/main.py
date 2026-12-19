@@ -10,9 +10,12 @@ POLL = 60
 def heartbeat(conn, extra=None):
     state = {"pid": os.getpid(), "keys": {"OPENROUTER_API_KEY": bool(os.environ.get("OPENROUTER_API_KEY"))}, "version": "0.1"}
     state.update(extra or {})
-    q(conn, "insert into v_pbx_ci_worker_state (uuid, name, state, heartbeat) values (%s,'worker',%s,now()) "
-            "on conflict (name) do update set state=excluded.state, heartbeat=now(), update_date=now()",
-      (common.new_uuid(), json.dumps(state)))
+    ex = one(conn, "select uuid from v_pbx_ci_worker_state where name='worker'")
+    if ex:
+        q(conn, "update v_pbx_ci_worker_state set state=%s, heartbeat=now(), update_date=now() where uuid=%s", (json.dumps(state), ex["uuid"]))
+    else:
+        q(conn, "insert into v_pbx_ci_worker_state (uuid, name, state, heartbeat, insert_date, update_date) values (%s,'worker',%s,now(),now(),now())",
+          (common.new_uuid(), json.dumps(state)))
 
 
 def settings_for(conn, domain_uuid):
@@ -27,7 +30,7 @@ def stage_dsp(conn, call, s):
     info = media.make_copy(call["source_path"], s["domain_name"], str(call["uuid"]))
     res = dsp.analyse(call["source_path"], info["duration"], info["channels"])
     q(conn, "delete from v_pbx_ci_tone where call_uuid=%s", (call["uuid"],))
-    q(conn, "insert into v_pbx_ci_tone (uuid, domain_uuid, call_uuid, loudness_lufs, loudness_range, silence_pct, talk_ratio, data) values (%s,%s,%s,%s,%s,%s,%s,%s)",
+    q(conn, "insert into v_pbx_ci_tone (uuid, domain_uuid, call_uuid, loudness_lufs, loudness_range, silence_pct, talk_ratio, data, insert_date, update_date) values (%s,%s,%s,%s,%s,%s,%s,%s,now(),now())",
       (common.new_uuid(), call["domain_uuid"], call["uuid"], res["loudness_lufs"], res["loudness_range"], res["silence_pct"],
        json.dumps(res["talk_ratio"]), json.dumps(res["data"])))
     q(conn, "update v_pbx_ci_calls set local_path=%s, source_channels=%s, duration_s=%s where uuid=%s",

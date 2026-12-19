@@ -1,4 +1,4 @@
-"""Re-score ONLY the 'understanding' answer of existing done, non-internal calls with the v2 anchors (migration 018).
+"""Re-score ONLY the 'understanding' answer of existing done, non-internal calls with the v2 anchors.
 No re-transcription; other answers, insights, sentiment and review fields are untouched. The score row is updated in place
 (total, grade, rubric_version, the one answer in result.answers); rubric_version doubles as the resume marker.
 Usage: rescore_understanding.py [--workers 12] [--limit-usd 5] [--only uuid,uuid] [--domain uuid] [--limit N]

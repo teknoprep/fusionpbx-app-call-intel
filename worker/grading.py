@@ -73,8 +73,8 @@ def build_items(result, questionnaire, words):
 def save_items(conn, score_uuid, call, items):
     q(conn, "delete from v_pbx_ci_score_items where score_uuid=%s", (score_uuid,))
     for it in items:
-        q(conn, "insert into v_pbx_ci_score_items (uuid, domain_uuid, score_uuid, call_uuid, item_key, answer, points, weight, applicable, evidence, evidence_t)"
-                " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        q(conn, "insert into v_pbx_ci_score_items (uuid, domain_uuid, score_uuid, call_uuid, item_key, answer, points, weight, applicable, evidence, evidence_t, insert_date)"
+                " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())",
           (new_uuid(), call["domain_uuid"], score_uuid, call["uuid"], it["item_key"], it["answer"], it["points"], it["weight"],
            it["applicable"], it["evidence"], it["evidence_t"]))
 
@@ -96,5 +96,5 @@ def save_sentiment(conn, call, entries, duration, win=30):
     q(conn, "delete from v_pbx_ci_sentiment where call_uuid=%s", (call["uuid"],))
     for e in entries:
         t_end = min(e["t"] + win, float(duration)) if duration else e["t"] + win
-        q(conn, "insert into v_pbx_ci_sentiment (uuid, domain_uuid, call_uuid, speaker, t_start, t_end, score, label) values (%s,%s,%s,%s,%s,%s,%s,%s)",
+        q(conn, "insert into v_pbx_ci_sentiment (uuid, domain_uuid, call_uuid, speaker, t_start, t_end, score, label, insert_date) values (%s,%s,%s,%s,%s,%s,%s,%s,now())",
           (new_uuid(), call["domain_uuid"], call["uuid"], e["spk"], e["t"], max(t_end, e["t"]), e["s"], e["l"]))

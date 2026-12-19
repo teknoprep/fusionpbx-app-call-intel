@@ -74,11 +74,12 @@ def discover(conn, only=None, limit=25, do_stable_wait=True):
                 log.info("skip %s: file missing", str(r["xml_cdr_uuid"])[:8]); continue
             if do_stable_wait and not stable(path):
                 log.info("skip %s: not stable yet", str(r["xml_cdr_uuid"])[:8]); continue
+            if one(conn, "select 1 as x from v_pbx_ci_calls where xml_cdr_uuid = %s", (r["xml_cdr_uuid"],)):
+                continue
             cu = new_uuid()
             a_uuid, a_ext, a_src = agent_from_record(conn, s["domain_uuid"], r["record_name"], r["extension_uuid"], r["extension"])
             q(conn, "insert into v_pbx_ci_calls (uuid, domain_uuid, xml_cdr_uuid, status, source_path, source_size, duration_s, "
-                    "agent_extension_uuid, agent_extension, agent_source, direction, start_stamp, internal) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                    "on conflict (xml_cdr_uuid) do nothing",
+                    "agent_extension_uuid, agent_extension, agent_source, direction, start_stamp, internal, insert_date, update_date) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now())",
               (cu, s["domain_uuid"], r["xml_cdr_uuid"], 'internal' if r["internal"] else 'queued', path, os.stat(path).st_size, r["billsec"],
                a_uuid, a_ext, a_src, r["direction"], r["start_stamp"], bool(r["internal"])))
             queued.append(str(r["xml_cdr_uuid"]))
@@ -110,9 +111,11 @@ def discover(conn, only=None, limit=25, do_stable_wait=True):
             if do_stable_wait and not stable(path):
                 log.info("skip %s not stable yet", short); continue
             internal = bool(r["internal"]) or classify.number_match(nums, r["caller_id_number"], r["destination_number"])
+            if one(conn, "select 1 as x from v_pbx_ci_calls where xml_cdr_uuid = %s", (r["xml_cdr_uuid"],)):
+                continue
             row = one(conn, "insert into v_pbx_ci_calls (uuid, domain_uuid, xml_cdr_uuid, status, source_path, source_size, duration_s, "
-                            "agent_extension_uuid, agent_extension, agent_source, direction, start_stamp, internal) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                            "on conflict (xml_cdr_uuid) do nothing returning uuid",
+                            "agent_extension_uuid, agent_extension, agent_source, direction, start_stamp, internal, insert_date, update_date) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),now()) "
+                            "returning uuid",
                       (new_uuid(), s["domain_uuid"], r["xml_cdr_uuid"], 'internal' if internal else 'queued', path, os.stat(path).st_size, r["billsec"],
                        r["extension_uuid"], r["extension"], 'extension_uuid', 'inbound', r["start_stamp"], internal))
             if row:

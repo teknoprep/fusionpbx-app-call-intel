@@ -156,10 +156,14 @@ def enroll(conn, domain_uuid, ext, actor="pbx-ci-worker"):
     else:
         m = np.mean(vecs, axis=0)
         emb, status, detail = to_bytes(m / (np.linalg.norm(m) or 1.0)), "ready", None
-    q(conn, "insert into v_pbx_ci_voice_profiles (uuid, domain_uuid, extension_uuid, extension, embedding, samples, status, detail) "
-            "values (%s,%s,%s,%s,%s,%s,%s,%s) on conflict (domain_uuid, extension) do update set extension_uuid=excluded.extension_uuid, "
-            "embedding=excluded.embedding, samples=excluded.samples, status=excluded.status, detail=excluded.detail, update_date=now()",
-      (new_uuid(), domain_uuid, euuid, ext, emb, len(vecs), status, detail))
+    ex = one(conn, "select uuid from v_pbx_ci_voice_profiles where domain_uuid=%s and extension=%s", (domain_uuid, ext))
+    if ex:
+        q(conn, "update v_pbx_ci_voice_profiles set extension_uuid=%s, embedding=%s, samples=%s, status=%s, detail=%s, update_date=now() where uuid=%s",
+          (euuid, emb, len(vecs), status, detail, ex["uuid"]))
+    else:
+        q(conn, "insert into v_pbx_ci_voice_profiles (uuid, domain_uuid, extension_uuid, extension, embedding, samples, confirmed, status, detail, insert_date, update_date) "
+                "values (%s,%s,%s,%s,%s,%s,false,%s,%s,now(),now())",
+          (new_uuid(), domain_uuid, euuid, ext, emb, len(vecs), status, detail))
     audit(conn, domain_uuid, "voice_profile_build", ext, {"samples": len(vecs), "status": status}, actor=actor)
     return status, len(vecs)
 
@@ -196,9 +200,13 @@ def check(conn, call_uuid, force=False):
         return None
     sim = round(max(sims), 4)
     matched = sim >= float(c["thr"] or 0.8)
-    q(conn, "insert into v_pbx_ci_voice_checks (uuid, domain_uuid, call_uuid, extension, similarity, matched) values (%s,%s,%s,%s,%s,%s) "
-            "on conflict (call_uuid) do update set similarity=excluded.similarity, matched=excluded.matched, extension=excluded.extension, created_at=now()",
-      (new_uuid(), c["domain_uuid"], call_uuid, c["agent_extension"], sim, matched))
+    ex = one(conn, "select uuid from v_pbx_ci_voice_checks where call_uuid=%s", (call_uuid,))
+    if ex:
+        q(conn, "update v_pbx_ci_voice_checks set similarity=%s, matched=%s, extension=%s, created_at=now() where uuid=%s",
+          (sim, matched, c["agent_extension"], ex["uuid"]))
+    else:
+        q(conn, "insert into v_pbx_ci_voice_checks (uuid, domain_uuid, call_uuid, extension, similarity, matched, created_at) values (%s,%s,%s,%s,%s,%s,now())",
+          (new_uuid(), c["domain_uuid"], call_uuid, c["agent_extension"], sim, matched))
     return sim, matched
 
 
