@@ -3,6 +3,7 @@
 	require_once "resources/check_auth.php";
 	require_once __DIR__ . "/resources/functions.php";
 	require_once __DIR__ . "/resources/report_agents.php";
+	require_once __DIR__ . "/resources/word_labels.php";
 
 	if (!permission_exists('pbx_call_intel_view')) { echo "access denied"; exit; }
 
@@ -31,7 +32,9 @@
 	$page = (isset($_GET['page']) && is_string($_GET['page']) && ctype_digit($_GET['page']) && (int)$_GET['page'] > 0) ? min((int)$_GET['page'], 100000) : 1;
 	$per = 25;
 
-	$rule = ($rid !== '') ? $database->select("select uuid, name, phrases, scope, used_points, weight, enabled from v_pbx_ci_word_rules where uuid = :r and domain_uuid = :d", ['r' => $rid, 'd' => $domain_uuid], 'row') : null;
+	$rule = ($rid !== '') ? $database->select("select uuid, name, short_label, phrases, scope, used_points, weight, enabled from v_pbx_ci_word_rules where uuid = :r and domain_uuid = :d", ['r' => $rid, 'd' => $domain_uuid], 'row') : null;
+	$sid = $rule ? pci_word_rule_short_id($rule) : '';
+	$fullname = $rule ? (string)$rule['name'] : '';
 	$pool_where = " c.domain_uuid = :d and c.start_stamp >= cast(:f as date) and c.start_stamp < cast(:t as date) + 1 and c.status = 'done' and c.duration_s >= 60 and not c.internal";
 	$pool_p = ['d' => $domain_uuid, 'f' => $from, 't' => $to];
 	$pool_where .= pci_report_agent_sql_filter($agent_state, $pool_p, 'c.agent_extension', 'ag');
@@ -75,13 +78,14 @@
 	if (!$rule) {
 		echo '<div class="ci-grid">' . pci_card('Rule not found', '<p class="ci-muted">This word rule does not exist for this domain. <a href="' . pci_h($back) . '">Return to Word Score</a>.</p>') . '</div>';
 	} elseif ($used === null) {
-		echo '<div class="ci-grid">' . pci_card($rule['name'], '<p class="ci-muted">No used / not used state was chosen. <a href="' . pci_h($back) . '">Return to Word Score</a>.</p>') . '</div>';
+		echo '<div class="ci-grid">' . pci_card($sid, '<p class="ci-muted ci-small">Short ID: <b title="' . pci_h($fullname) . '">' . pci_h($sid) . '</b> &mdash; ' . pci_h($fullname) . '</p><p class="ci-muted">No used / not used state was chosen. <a href="' . pci_h($back) . '">Return to Word Score</a>.</p>') . '</div>';
 	} else {
 		$pager = '<div class="ci-pager"><span>Page ' . (int)$page . ' of ' . (int)$pages . ' (' . (int)$total . ' calls)</span>';
 		if ($page > 1) $pager .= '<a href="' . pci_h($url(['rule' => $rule['uuid'], 'used' => $used, 'page' => $page - 1])) . '">&laquo; Prev</a>';
 		if ($page < $pages) $pager .= '<a href="' . pci_h($url(['rule' => $rule['uuid'], 'used' => $used, 'page' => $page + 1])) . '">Next &raquo;</a>';
 		$pager .= '</div>';
 		ob_start();
+		echo '<p class="ci-muted ci-small">Short ID: <b title="' . pci_h($fullname) . '">' . pci_h($sid) . '</b> &mdash; ' . pci_h($fullname) . '</p>';
 		echo '<p class="ci-muted">' . ($used ? 'Used' : 'Not used') . ' · ' . (int)$total . ' calls' . ($pool > 0 ? ' (' . number_format(100 * $total / $pool, 1) . '% of the pool)' : '')
 			. '. Reviewed or removed calls stay visible, greyed out, and are sorted to the bottom.</p>';
 		echo $pager;
@@ -114,7 +118,7 @@
 		}
 		if (!$rows) echo '<tr><td colspan="6" class="ci-empty">No calls in this state in this date range.</td></tr>';
 		echo '</tbody></table></div>' . $pager;
-		echo pci_card($rule['name'], ob_get_clean(), 'ci-c12 ci-flat');
+		echo pci_card($sid, ob_get_clean(), 'ci-c12 ci-flat');
 	}
 	echo pci_page_close();
 	require_once "resources/footer.php";

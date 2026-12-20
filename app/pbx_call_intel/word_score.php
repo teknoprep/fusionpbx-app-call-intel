@@ -3,6 +3,7 @@
 	require_once "resources/check_auth.php";
 	require_once __DIR__ . "/resources/functions.php";
 	require_once __DIR__ . "/resources/report_agents.php";
+	require_once __DIR__ . "/resources/word_labels.php";
 
 	if (!permission_exists('pbx_call_intel_view')) { echo "access denied"; exit; }
 
@@ -27,7 +28,7 @@
 	$pool_p = ['d' => $domain_uuid, 'f' => $from, 't' => $to];
 	$pool_where .= pci_report_agent_sql_filter($agent_state, $pool_p, 'c.agent_extension', 'ag');
 
-	$rules = $database->select("select uuid, name, phrases, scope, used_points, weight, enabled from v_pbx_ci_word_rules where domain_uuid = :d order by enabled desc, insert_date, uuid", ['d' => $domain_uuid], 'all');
+	$rules = $database->select("select uuid, name, short_label, phrases, scope, used_points, weight, enabled from v_pbx_ci_word_rules where domain_uuid = :d order by enabled desc, insert_date, uuid", ['d' => $domain_uuid], 'all');
 	if (!is_array($rules)) $rules = [];
 	$pool = (int)$database->select("select count(*) from v_pbx_ci_calls c where" . $pool_where, $pool_p, 'column');
 	$stat_rows = $database->select("select w.rule_uuid, count(*) filter (where w.used) used_n, count(*) filter (where not w.used) not_n, avg(w.points) av
@@ -53,22 +54,26 @@
 	if (!$rules) {
 		echo '<div class="ci-grid">' . pci_card('No word rules', '<p class="ci-muted">Word rules count how often agents or customers say chosen words and phrases, using the transcript only (no AI), and add the result to each call score. Add rules under <a href="word_usage.php">Questionnaire &rarr; Word usage</a>; results appear here once the worker has evaluated the calls.</p>') . '</div>';
 	} else {
-		$b = '<div class="ci-tablewrap"><table class="ci-table"><thead><tr><th>Rule</th><th>Who</th><th class="ci-num">Score if used</th><th class="ci-num">Weight</th><th class="ci-num">Used</th><th class="ci-num">Not used</th><th class="ci-num">Share used</th><th class="ci-num">Avg points</th></tr></thead><tbody>';
+		$b = '<div class="ci-tablewrap"><table class="ci-table"><thead><tr><th>ID</th><th>Who</th><th class="ci-num">Score if used</th><th class="ci-num">Weight</th><th class="ci-num">Used</th><th class="ci-num">Not used</th><th class="ci-num">Share used</th><th class="ci-num">Avg points</th></tr></thead><tbody>';
+		$legend = [];
 		foreach ($rules as $r) {
+			$sid = pci_word_rule_short_id($r);
+			if (trim((string)$r['name']) !== $sid) $legend[] = $sid . ' = ' . (string)$r['name'];
 			$s = $stats[strtolower((string)$r['uuid'])] ?? null;
 			$un = $s ? (int)$s['used_n'] : 0; $nn = $s ? (int)$s['not_n'] : 0; $tot = $un + $nn;
 			$en = ($r['enabled'] === true || $r['enabled'] === 't' || $r['enabled'] === '1');
 			$lk = function ($u, $n) use ($base_q, $r) { return $n > 0 ? '<a href="' . pci_h('word_score_report.php?' . http_build_query(array_merge($base_q, ['rule' => $r['uuid'], 'used' => $u]))) . '" title="Open these calls">' . (int)$n . '</a>' : '0'; };
 			$ph = json_decode((string)$r['phrases'], true);
 			$ph = is_array($ph) ? implode(', ', array_map('strval', $ph)) : '';
-			$b .= '<tr' . ($en ? '' : ' class="ci-dm-seen"') . '><td><b>' . pci_h($r['name']) . '</b>' . ($en ? '' : ' ' . pci_tag('disabled')) . '<div class="ci-muted ci-small" title="' . pci_h($ph) . '">' . pci_h(mb_strimwidth($ph, 0, 90, '…')) . '</div></td>'
+			$b .= '<tr' . ($en ? '' : ' class="ci-dm-seen"') . '><td><b title="' . pci_h((string)$r['name']) . '">' . pci_h($sid) . '</b>' . ($en ? '' : ' ' . pci_tag('disabled')) . '<div class="ci-muted ci-small" title="' . pci_h($ph) . '">' . pci_h(mb_strimwidth($ph, 0, 90, '…')) . '</div></td>'
 				. '<td>' . pci_h($scope_label[$r['scope']] ?? (string)$r['scope']) . '</td>'
 				. '<td class="ci-num">' . pci_h(number_format((float)$r['used_points'], 1)) . '</td><td class="ci-num">' . pci_h(rtrim(rtrim(number_format((float)$r['weight'], 2, '.', ''), '0'), '.')) . '</td>'
 				. '<td class="ci-num">' . $lk(1, $un) . '</td><td class="ci-num">' . $lk(0, $nn) . '</td>'
 				. '<td class="ci-num">' . ($tot > 0 ? pci_h(number_format(100 * $un / $tot, 1)) . '%' : '&ndash;') . '</td>'
 				. '<td class="ci-num">' . ($s && $tot > 0 ? pci_h(number_format((float)$s['av'], 1)) : '&ndash;') . '</td></tr>';
 		}
-		$b .= '</tbody></table></div><p class="ci-muted ci-small" style="margin:10px 0 0">Calls where the checked side never speaks are N/A and are not counted. Disabled rules keep no results for new calls.</p>';
+		$b .= '</tbody></table></div><p class="ci-muted ci-small" style="margin:10px 0 0">Calls where the checked side never speaks are N/A and are not counted. Disabled rules keep no results for new calls.'
+			. ($legend ? ' Short IDs: ' . pci_h(implode('; ', $legend)) . '.' : '') . '</p>';
 		echo '<div class="ci-grid">' . pci_card('Word rules', $b, 'ci-c12') . '</div>';
 	}
 	echo pci_page_close();

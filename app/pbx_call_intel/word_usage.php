@@ -2,6 +2,7 @@
 	require_once dirname(__DIR__, 2) . "/resources/require.php";
 	require_once "resources/check_auth.php";
 	require_once __DIR__ . "/resources/functions.php";
+	require_once __DIR__ . "/resources/word_labels.php";
 
 	if (!permission_exists('pbx_call_intel_view')) { echo "access denied"; exit; }
 
@@ -15,10 +16,12 @@
 	// read + validate one rule from the POST; -> [fields|null, error]
 	$read_rule = function () {
 		$sv = function ($k) { return is_scalar($_POST[$k] ?? null) ? trim((string)$_POST[$k]) : ''; };
-		$f = ['name' => $sv('name'), 'phrases_raw' => is_scalar($_POST['phrases'] ?? null) ? (string)$_POST['phrases'] : '', 'scope' => $sv('scope'),
+		$f = ['name' => $sv('name'), 'short_label' => $sv('short_label'), 'phrases_raw' => is_scalar($_POST['phrases'] ?? null) ? (string)$_POST['phrases'] : '', 'scope' => $sv('scope'),
 			'used_points' => $sv('used_points'), 'weight' => $sv('weight'), 'enabled' => !empty($_POST['enabled'])];
 		if ($f['name'] === '') return [$f, 'The rule needs a name'];
 		if (mb_strlen($f['name']) > 120) return [$f, 'The name may be at most 120 characters'];
+		if ($f['short_label'] === '') return [$f, 'The rule needs a one-word short ID'];
+		if (!pci_valid_short_label($f['short_label'])) return [$f, 'Short ID must be one word: letters, numbers, - or _ (max 24 characters)'];
 		[$phr, $pe] = pci_parse_phrases($f['phrases_raw']);
 		if ($pe !== null) return [$f, ucfirst($pe)];
 		if (!in_array($f['scope'], ['agent', 'customer', 'both'], true)) return [$f, 'Scope must be agent, customer or both'];
@@ -51,26 +54,30 @@
 			[$f, $err] = $read_rule();
 			if ($err === '') {
 				$pj = json_encode($f['phrases'], JSON_UNESCAPED_UNICODE);
-				if ($action === 'add') {
+				$exclude_uuid = ($action === 'save' && pci_is_uuid($rid)) ? $rid : '00000000-0000-0000-0000-000000000000';
+				$dups = (int)$database->select("select count(*) from v_pbx_ci_word_rules where domain_uuid = :d and lower(short_label) = lower(:sl) and uuid <> :u",
+					['d' => $domain_uuid, 'sl' => $f['short_label'], 'u' => $exclude_uuid], 'column');
+				if ($dups > 0) { $err = 'Another rule already uses that short ID'; }
+				if ($err === '' && $action === 'add') {
 					$nrules = (int)$database->select("select count(*) from v_pbx_ci_word_rules where domain_uuid = :d", ['d' => $domain_uuid], 'column');
 					if ($nrules >= 100) { $err = 'At most 100 word rules'; }
 					else {
 						$rid = pci_uuid();
-						$database->execute("insert into v_pbx_ci_word_rules (uuid, domain_uuid, name, phrases, scope, used_points, weight, enabled, insert_date, update_date)
-							values (:u, :d, :n, cast(:p as jsonb), :s, :up, :w, :e, now(), now())",
-							['u' => $rid, 'd' => $domain_uuid, 'n' => $f['name'], 'p' => $pj, 's' => $f['scope'], 'up' => $f['used_points'], 'w' => $f['weight'], 'e' => $f['enabled'] ? 'true' : 'false']);
+						$database->execute("insert into v_pbx_ci_word_rules (uuid, domain_uuid, name, short_label, phrases, scope, used_points, weight, enabled, insert_date, update_date)
+							values (:u, :d, :n, :sl, cast(:p as jsonb), :s, :up, :w, :e, now(), now())",
+							['u' => $rid, 'd' => $domain_uuid, 'n' => $f['name'], 'sl' => $f['short_label'], 'p' => $pj, 's' => $f['scope'], 'up' => $f['used_points'], 'w' => $f['weight'], 'e' => $f['enabled'] ? 'true' : 'false']);
 					}
-				} else {
+				} elseif ($err === '') {
 					$exists = pci_is_uuid($rid) ? $database->select("select count(*) from v_pbx_ci_word_rules where uuid = :u and domain_uuid = :d", ['u' => $rid, 'd' => $domain_uuid], 'column') : 0;
 					if (!(int)$exists) { $err = 'Rule not found'; }
 					else {
-						$database->execute("update v_pbx_ci_word_rules set name = :n, phrases = cast(:p as jsonb), scope = :s, used_points = :up, weight = :w, enabled = :e, update_date = now()
+						$database->execute("update v_pbx_ci_word_rules set name = :n, short_label = :sl, phrases = cast(:p as jsonb), scope = :s, used_points = :up, weight = :w, enabled = :e, update_date = now()
 							where uuid = :u and domain_uuid = :d",
-							['u' => $rid, 'd' => $domain_uuid, 'n' => $f['name'], 'p' => $pj, 's' => $f['scope'], 'up' => $f['used_points'], 'w' => $f['weight'], 'e' => $f['enabled'] ? 'true' : 'false']);
+							['u' => $rid, 'd' => $domain_uuid, 'n' => $f['name'], 'sl' => $f['short_label'], 'p' => $pj, 's' => $f['scope'], 'up' => $f['used_points'], 'w' => $f['weight'], 'e' => $f['enabled'] ? 'true' : 'false']);
 					}
 				}
 				if ($err === '') {
-					pci_audit($database, $domain_uuid, 'word_rules_save', $rid, ['name' => $f['name'], 'scope' => $f['scope'], 'used_points' => $f['used_points'], 'weight' => $f['weight'],
+					pci_audit($database, $domain_uuid, 'word_rules_save', $rid, ['name' => $f['name'], 'short_label' => $f['short_label'], 'scope' => $f['scope'], 'used_points' => $f['used_points'], 'weight' => $f['weight'],
 						'enabled' => $f['enabled'], 'phrases' => count($f['phrases']), 'new' => $action === 'add']);
 					message::add($action === 'add' ? 'Rule added' : 'Rule saved');
 					header('Location: word_usage.php'); exit;
@@ -81,7 +88,7 @@
 		}
 	}
 
-	$rules = $database->select("select uuid, name, phrases, scope, used_points, weight, enabled from v_pbx_ci_word_rules where domain_uuid = :d order by insert_date, uuid", ['d' => $domain_uuid], 'all');
+	$rules = $database->select("select uuid, name, short_label, phrases, scope, used_points, weight, enabled from v_pbx_ci_word_rules where domain_uuid = :d order by insert_date, uuid", ['d' => $domain_uuid], 'all');
 	if (!is_array($rules)) $rules = [];
 	$object = new token; $token = $object->create($_SERVER['PHP_SELF']);
 	$dis = $can_edit ? '' : ' disabled';
@@ -94,6 +101,7 @@
 			. '<input type="hidden" name="uuid" value="' . pci_h($uuid) . '">'
 			. '<div class="ci-qgrid ci-wgrid">'
 			. '<div class="ci-qfield"><label>Rule name</label><input class="ci-input" type="text" name="name" maxlength="120" value="' . pci_h($r['name'] ?? '') . '" required' . $dis . '></div>'
+			. '<div class="ci-qfield"><label>Short ID (one word)</label><input class="ci-input" type="text" name="short_label" maxlength="24" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,23}" value="' . pci_h($r['short_label'] ?? '') . '" placeholder="e.g. Fillers" required' . $dis . '><div class="ci-hint">Shown in reports as the one-word ID for this rule.</div></div>'
 			. '<div class="ci-qfield"><label>Who is checked</label><select class="ci-select" name="scope"' . $dis . '>'
 				. '<option value="agent"' . ($sc === 'agent' ? ' selected' : '') . '>Agent</option><option value="customer"' . ($sc === 'customer' ? ' selected' : '') . '>Customer</option><option value="both"' . ($sc === 'both' ? ' selected' : '') . '>Both</option></select></div>'
 			. '<div class="ci-qfield"><label>Status</label><label class="ci-check"><input type="checkbox" name="enabled" value="1"' . (!empty($r['enabled']) ? ' checked' : '') . $dis . '> Enabled</label></div>'
@@ -131,13 +139,13 @@
 	foreach ($rules as $r) {
 		$mine = ($err_rule === strtolower((string)$r['uuid']) && $posted);
 		$ph = json_decode((string)$r['phrases'], true);
-		$vals = $mine ? $posted : ['name' => $r['name'], 'phrases_raw' => implode("\n", is_array($ph) ? array_map('strval', $ph) : []), 'scope' => $r['scope'],
+		$vals = $mine ? $posted : ['name' => $r['name'], 'short_label' => $r['short_label'] ?? '', 'phrases_raw' => implode("\n", is_array($ph) ? array_map('strval', $ph) : []), 'scope' => $r['scope'],
 			'used_points' => $num($r['used_points']), 'weight' => $num($r['weight']), 'enabled' => ($r['enabled'] === true || $r['enabled'] === 't' || $r['enabled'] === '1')];
 		echo pci_card($r['name'], $rule_form($vals, $r['uuid'], false), 'ci-c12');
 	}
 	if (!$rules) echo pci_card('No word rules yet', '<p class="ci-muted">Add a rule below to start scoring word usage.</p>', 'ci-c12');
 	if ($can_edit) {
-		$nv = ($err_rule === 'new' && $posted) ? $posted : ['name' => '', 'phrases_raw' => '', 'scope' => 'agent', 'used_points' => 0, 'weight' => 1, 'enabled' => true];
+		$nv = ($err_rule === 'new' && $posted) ? $posted : ['name' => '', 'short_label' => '', 'phrases_raw' => '', 'scope' => 'agent', 'used_points' => 0, 'weight' => 1, 'enabled' => true];
 		echo pci_card('Add rule', $rule_form($nv, '', true), 'ci-c12');
 	}
 	echo '</div>';

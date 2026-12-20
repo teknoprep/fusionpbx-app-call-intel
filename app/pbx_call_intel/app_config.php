@@ -1716,6 +1716,10 @@
 		$apps[$x]['db'][$y]['fields'][$z]['type'] = "text";
 		$apps[$x]['db'][$y]['fields'][$z]['description']['en-us'] = "";
 		$z++;
+		$apps[$x]['db'][$y]['fields'][$z]['name'] = "short_label";
+		$apps[$x]['db'][$y]['fields'][$z]['type'] = "text";
+		$apps[$x]['db'][$y]['fields'][$z]['description']['en-us'] = "";
+		$z++;
 		$apps[$x]['db'][$y]['fields'][$z]['name'] = "phrases";
 		$apps[$x]['db'][$y]['fields'][$z]['type']['pgsql'] = "jsonb";
 		$apps[$x]['db'][$y]['fields'][$z]['type']['sqlite'] = "text";

@@ -3,6 +3,7 @@
 	require_once "resources/check_auth.php";
 	require_once __DIR__ . "/resources/functions.php";
 	require_once __DIR__ . "/resources/report_agents.php";
+	require_once __DIR__ . "/resources/word_labels.php";
 	require_once __DIR__ . "/resources/svg.php";
 
 	if (!permission_exists('pbx_call_intel_view')) { echo "access denied"; exit; }
@@ -212,8 +213,13 @@
 			. '% (strong = Yes for yes_no, answer 4-5 for scale_1_5); hit rate at 80+ pts: ' . svg_n(100.0 * (int)$c['hit'] / $app, 0) . '%'
 			: ': no scored calls; ' . (int)$c['n'] . ' N/A';
 	};
-	$wnames = pci_word_rule_names($database, $domain_uuid);
-	$ilabels = array_map(function ($k) use ($wnames) { return strpos($k, 'word:') === 0 ? pci_item_label($k, $wnames) : $k; }, $ikeys);
+	$wlabels = pci_word_rule_labels($database, $domain_uuid);
+	$ilabels = array_map(function ($k) use ($wlabels) { return pci_item_heat_label($k, $wlabels); }, $ikeys);
+	$ifull = array_map(function ($k) use ($wlabels) { return pci_item_full_label($k, $wlabels); }, $ikeys);
+	$ilegend = [];
+	foreach ($ikeys as $i => $kk) {
+		if ($ifull[$i] !== $ilabels[$i]) $ilegend[] = $ilabels[$i] . ' = ' . $ifull[$i];
+	}
 	$heat = []; $htit = []; $hrefs = []; $hbold = [];
 	foreach ($agent_ids as $ri => $a) {
 		$hrefs[$ri] = $a !== '' ? $url(['agents' => $a]) : '';
@@ -353,8 +359,9 @@
 		echo '<div class="ci-grid">' . pci_card('Agent ranking', ob_get_clean(), 'ci-c12 ci-flat') . '</div>';
 
 		// ---- heat map
-		$b = $ikeys ? '<div class="ci-chart-scroll">' . svg_heat($heat_rows, $ilabels, $heat, ['suffix' => '', 'titles' => $htit, 'row_hrefs' => $hrefs, 'bold_rows' => $hbold, 'label_w' => 170, 'cell_w' => max(70, min(200, intdiv(1020 - 170, max(1, count($ikeys))))), 'cell_h' => 34, 'label' => 'agents by items heat map']) . '</div>'
-			. '<p class="ci-muted ci-small">Average points (0-100) per agent and item, from the scored calls where the item applied (yes/no: Yes = 100, No = 0; 1-5 scale: 1 = 0, 2 = 25, 3 = 50, 4 = 75, 5 = 100). Red is low, green is high; N/A calls are left out. Hover a cell for the number of calls and the share of strong answers (Yes, or 4-5). The bottom row is the average over all agents in the current filter. Click an agent to filter.</p>' : '<p class="ci-muted">No item data.</p>';
+		$blegend = $ilegend ? ' Short labels: ' . implode('; ', $ilegend) . '.' : '';
+		$b = $ikeys ? '<div class="ci-chart-scroll">' . svg_heat($heat_rows, $ilabels, $heat, ['suffix' => '', 'titles' => $htit, 'col_titles' => $ifull, 'row_hrefs' => $hrefs, 'bold_rows' => $hbold, 'label_w' => 170, 'cell_w' => max(70, min(200, intdiv(1020 - 170, max(1, count($ikeys))))), 'cell_h' => 34, 'label' => 'agents by items heat map']) . '</div>'
+			. '<p class="ci-muted ci-small">Average points (0-100) per agent and item, from the scored calls where the item applied (yes/no: Yes = 100, No = 0; 1-5 scale: 1 = 0, 2 = 25, 3 = 50, 4 = 75, 5 = 100). Red is low, green is high; N/A calls are left out. Hover a cell for the number of calls and the share of strong answers (Yes, or 4-5). The bottom row is the average over all agents in the current filter. Click an agent to filter.' . pci_h($blegend) . '</p>' : '<p class="ci-muted">No item data.</p>';
 		echo '<div class="ci-grid">' . pci_card('Average points by agent and item', $b, 'ci-c12') . '</div>';
 	}
 

@@ -347,7 +347,12 @@ function svg_heat(array $rows, array $cols, array $m, array $o = []) {
 	$cw = (int)($o['cell_w'] ?? 96); $ch = (int)($o['cell_h'] ?? 30); $lw = (int)($o['label_w'] ?? 150); $hh = 26;
 	$w = $lw + $cw * count($cols) + 4; $h = $hh + $ch * count($rows) + 4;
 	$s = svg_open($w, $h, $o['label'] ?? 'heat map');
-	foreach (array_values($cols) as $c => $lab) $s .= svg_txt($lw + $c * $cw + $cw / 2, 17, $lab, 'middle', CI_AXT, ' font-weight="600"');
+	$col_titles = array_values($o['col_titles'] ?? []);
+	foreach (array_values($cols) as $c => $lab) {
+		$full = $col_titles[$c] ?? '';
+		$s .= '<g>' . ($full !== '' && $full !== $lab ? '<title>' . pci_h($full) . '</title>' : '')
+			. svg_txt($lw + $c * $cw + $cw / 2, 17, $lab, 'middle', CI_AXT, ' font-weight="600"') . '</g>';
+	}
 	foreach (array_values($rows) as $r => $rl) {
 		$y = $hh + $r * $ch;
 		$rh = $o['row_hrefs'][$r] ?? '';
@@ -355,9 +360,10 @@ function svg_heat(array $rows, array $cols, array $m, array $o = []) {
 		foreach (array_values($cols) as $c => $cl) {
 			$v = $m[$r][$c] ?? null;
 			$x = $lw + $c * $cw; $extra = $o['titles'][$r][$c] ?? '';
+			$col_name = $col_titles[$c] ?? $cl;
 			$full = $extra !== '' && $extra[0] === ':';       // a title starting with ":" replaces the default "value + extra" text
-			if ($v === null) { $fill = '#f2f3f3'; $txt = 'n/a'; $tip = "$rl / $cl: " . ($full ? ltrim(substr($extra, 1)) : 'n/a'); $tc = CI_AX; }
-			else { $fill = svg_pct_color($v); $txt = svg_n($v, 0) . ($o['suffix'] ?? ''); $tip = "$rl / $cl: " . ($full ? ltrim(substr($extra, 1)) : svg_n($v, 1) . ($o['suffix'] ?? '') . $extra); $tc = '#fff'; }
+			if ($v === null) { $fill = '#f2f3f3'; $txt = 'n/a'; $tip = "$rl / $col_name: " . ($full ? ltrim(substr($extra, 1)) : 'n/a'); $tc = CI_AX; }
+			else { $fill = svg_pct_color($v); $txt = svg_n($v, 0) . ($o['suffix'] ?? ''); $tip = "$rl / $col_name: " . ($full ? ltrim(substr($extra, 1)) : svg_n($v, 1) . ($o['suffix'] ?? '') . $extra); $tc = '#fff'; }
 			$s .= '<g><title>' . pci_h($tip) . '</title><rect x="' . $x . '" y="' . $y . '" width="' . ($cw - 3) . '" height="' . ($ch - 3) . '" rx="3" fill="' . pci_h($fill) . '"/>'
 				. svg_txt($x + ($cw - 3) / 2, $y + $ch / 2 + 3, $txt, 'middle', $tc, ' font-weight="600"') . '</g>';
 		}
