@@ -129,6 +129,14 @@
 .ci-btn-danger{border-color:#d13212;color:#d13212}
 .ci-btn-danger:hover{background:#fdf3f1}
 .ci-actions{display:flex;gap:10px;align-items:end;flex-wrap:wrap}
+.ci-msel{position:relative}
+.ci-msel-sum{list-style:none;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:28px;position:relative}
+.ci-msel-sum::-webkit-details-marker{display:none}
+.ci-msel-sum::after{content:"";position:absolute;right:10px;top:50%;width:7px;height:7px;border-right:2px solid var(--ci-muted);border-bottom:2px solid var(--ci-muted);transform:translateY(-70%) rotate(45deg)}
+.ci-msel[open] .ci-msel-sum::after{transform:translateY(-30%) rotate(225deg)}
+.ci-msel-menu{position:absolute;left:0;top:calc(100% + 4px);z-index:30;background:#fff;border:1px solid var(--ci-line2);border-radius:8px;box-shadow:0 4px 16px rgba(0,28,36,.18);padding:8px 10px;min-width:220px;max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
+.ci-check{display:flex;gap:8px;align-items:center;padding:4px 2px;white-space:nowrap;font-size:14px;color:var(--ci-text);cursor:pointer}
+.ci-check input{margin:0}
 .ci-form{display:grid;grid-template-columns:minmax(200px,300px) minmax(0,1fr);gap:16px 24px;align-items:start;max-width:900px}
 .ci-form>.ci-label{padding-top:6px}
 .ci-form .ci-input,.ci-form .ci-select{max-width:460px}

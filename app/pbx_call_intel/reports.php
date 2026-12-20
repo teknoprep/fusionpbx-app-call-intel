@@ -2,6 +2,7 @@
 	require_once dirname(__DIR__, 2) . "/resources/require.php";
 	require_once "resources/check_auth.php";
 	require_once __DIR__ . "/resources/functions.php";
+	require_once __DIR__ . "/resources/report_agents.php";
 	require_once __DIR__ . "/resources/svg.php";
 
 	if (!permission_exists('pbx_call_intel_view')) { echo "access denied"; exit; }
@@ -40,7 +41,11 @@
 	$to = (isset($_REQUEST['to']) && $ok($_REQUEST['to'])) ? $_REQUEST['to'] : date('Y-m-d');
 	$from = (isset($_REQUEST['from']) && $ok($_REQUEST['from'])) ? $_REQUEST['from'] : date('Y-m-d', strtotime('-29 days'));
 	if ($from > $to) { $x = $from; $from = $to; $to = $x; }
-	$agent = (isset($_REQUEST['agent']) && is_string($_REQUEST['agent'])) ? preg_replace('/[^0-9A-Za-z_*#+-]/', '', $_REQUEST['agent']) : '';
+	// If the domain selector changed, the submitted agent checkboxes belong to the old domain.
+	if (isset($_REQUEST['agents_domain']) && (!is_string($_REQUEST['agents_domain']) || $_REQUEST['agents_domain'] !== $domain_uuid)) {
+		unset($_REQUEST['agents'], $_REQUEST['agent'], $_REQUEST['agents_form']);
+	}
+	$agent_state = pci_report_agent_state($database, $domain_uuid);
 	$grade = (isset($_REQUEST['grade']) && is_string($_REQUEST['grade']) && in_array($_REQUEST['grade'], ['A', 'B', 'C', 'D', 'F'], true)) ? $_REQUEST['grade'] : '';
 	$cat = (isset($_REQUEST['cat']) && is_string($_REQUEST['cat'])) ? mb_substr(trim($_REQUEST['cat']), 0, 100) : '';
 	$topic = (isset($_REQUEST['topic']) && is_string($_REQUEST['topic'])) ? mb_substr(trim($_REQUEST['topic']), 0, 200) : '';
@@ -58,7 +63,10 @@
 	$p = ['d' => $domain_uuid, 'f' => $from, 't' => $to];
 	$w_ca = " c.domain_uuid = :d and c.start_stamp >= cast(:f as date) and c.start_stamp < cast(:t as date) + 1 and c.status = 'done' and c.duration_s >= 60 and not c.internal";
 	$w_sc = " s.domain_uuid = :d and s.call_start >= cast(:f as date) and s.call_start < cast(:t as date) + 1 and s.total_score is not null and c.status = 'done' and c.duration_s >= 60 and not c.internal";
-	if ($agent !== '') { $w_sc .= " and s.agent_extension = :a"; $w_ca .= " and c.agent_extension = :a"; $p['a'] = $agent; }
+	if ($agent_state['filter']) {
+		$w_sc .= pci_report_agent_sql_filter($agent_state, $p, 's.agent_extension', 'ag');
+		$w_ca .= pci_report_agent_sql_filter($agent_state, $p, 'c.agent_extension', 'ag');
+	}
 
 	$grade_sql = "case when round(s.total_score, 1) >= 90 then 'A' when round(s.total_score, 1) >= 80 then 'B' when round(s.total_score, 1) >= 70 then 'C' when round(s.total_score, 1) >= 60 then 'D' else 'F' end";
 	if ($grade !== '') { $w_sc .= " and ($grade_sql) = :g"; $p['g'] = $grade; }
@@ -89,7 +97,7 @@
 	$pct = function ($v, $d = 0) { return $v === null ? 'n/a' : svg_n($v, $d) . '%'; };
 
 	//drill-down URLs: every filter lives in the URL; $over replaces/removes (value '') filters; the topic page resets unless given
-	$F = ['domain' => $domain_uuid, 'from' => $from, 'to' => $to, 'agent' => $agent, 'bucket' => $bucket, 'grade' => $grade, 'cat' => $cat, 'topic' => $topic, 'sent' => $sentf, 'resolved' => $resf, 'tq' => $tq];
+	$F = ['domain' => $domain_uuid, 'from' => $from, 'to' => $to, 'agents' => $agent_state['param'], 'bucket' => $bucket, 'grade' => $grade, 'cat' => $cat, 'topic' => $topic, 'sent' => $sentf, 'resolved' => $resf, 'tq' => $tq];
 	$url = function ($over = []) use ($F, $own_domain, $def_from, $def_to) {
 		$a = array_merge($F, $over);
 		if ($a['domain'] === $own_domain) $a['domain'] = '';
@@ -107,7 +115,10 @@
 	};
 
 	//coverage and KPIs
-	$pc = ['d' => $domain_uuid, 'f' => $from, 't' => $to]; if ($agent !== '') $pc['a'] = $agent;
+	$pc = ['d' => $domain_uuid, 'f' => $from, 't' => $to];
+	if ($agent_state['filter'] && !empty($agent_state['selected'])) {
+		foreach ($agent_state['selected'] as $i => $agid) $pc['ag' . $i] = $agid;
+	}
 	$recs = (int)$database->select("select count(*) from v_pbx_ci_calls c where $w_ca", $pc, 'column');
 	$k = $all("select count(*) n, avg(total_score) av, count(*) filter (where resolved = 'yes') ry, count(*) filter (where resolved is not null) rn, avg(customer_overall) sent,
 			avg(nontalk_pct) nt, avg(interruptions_count) intr from b");
@@ -176,7 +187,7 @@
 	foreach ($all("select a, sum(talk_agent_s) ta, sum(talk_customer_s) tc, sum(nontalk_s) nt from b where talk_agent_s is not null and talk_customer_s is not null group by a") as $r) $tt[(string)$r['a']] = $r;
 	foreach ($agent_ids as $a) {
 		if (!isset($tt[$a])) continue; $r = $tt[$a];
-		$trows[] = ['label' => $alabel($a), 'href' => $url(['agent' => $a]), 'segs' => [
+		$trows[] = ['label' => $alabel($a), 'href' => $a !== '' ? $url(['agents' => $a]) : '', 'segs' => [
 			['value' => $r['ta'], 'color' => ci_role_color('agent'), 'name' => 'Agent talk', 'unit' => svg_n($r['ta'] / 60, 0) . ' min', 'tc' => '#fff'],
 			['value' => $r['tc'], 'color' => ci_role_color('customer'), 'name' => 'Customer talk', 'unit' => svg_n($r['tc'] / 60, 0) . ' min', 'tc' => '#16191f'],
 			['value' => $r['nt'], 'color' => '#cfeef3', 'name' => 'Non-talk', 'unit' => svg_n((float)$r['nt'] / 60, 0) . ' min', 'tc' => '#16191f']]];
@@ -205,7 +216,7 @@
 	$ilabels = array_map(function ($k) use ($wnames) { return strpos($k, 'word:') === 0 ? pci_item_label($k, $wnames) : $k; }, $ikeys);
 	$heat = []; $htit = []; $hrefs = []; $hbold = [];
 	foreach ($agent_ids as $ri => $a) {
-		$hrefs[$ri] = $url(['agent' => $a]);
+		$hrefs[$ri] = $a !== '' ? $url(['agents' => $a]) : '';
 		foreach ($ikeys as $ci => $kk) {
 			$c = $cells[$a][$kk] ?? null;
 			$heat[$ri][$ci] = ($c && (int)$c['app'] > 0) ? (float)$c['av'] : null;
@@ -228,9 +239,6 @@
 		from b where " . $queue_where . "
 		order by b.total_score asc, b.call_start desc, b.call_uuid desc limit $queue_per offset " . (($queue_page - 1) * $queue_per)) : [];
 
-	//agent list for the filter
-	$fa = $database->select("select distinct agent_extension a from v_pbx_ci_scores where domain_uuid = :d and agent_extension is not null order by 1", ['d' => $domain_uuid], 'all');
-	if (!is_array($fa)) $fa = [];
 
 	$fcats = $database->select("select distinct name from v_pbx_ci_call_categories where domain_uuid = :d order by 1", ['d' => $domain_uuid], 'all');
 	if (!is_array($fcats)) $fcats = [];
@@ -244,28 +252,29 @@
 	ob_start(); ?>
 <form method="get" class="ci-filters">
 	<?php if (count($allowed) > 1) { ?><label class="ci-field"><span>Domain</span><select class="ci-select" name="domain"><?php foreach ($allowed as $u => $nmx) echo '<option value="' . pci_h($u) . '"' . ($u === $domain_uuid ? ' selected' : '') . '>' . pci_h($nmx) . '</option>'; ?></select></label><?php } ?>
+	<input type="hidden" name="agents_domain" value="<?php echo pci_h($domain_uuid); ?>">
 	<label class="ci-field"><span>From</span><input class="ci-input" type="date" name="from" value="<?php echo pci_h($from); ?>"></label>
 	<label class="ci-field"><span>To</span><input class="ci-input" type="date" name="to" value="<?php echo pci_h($to); ?>"></label>
-	<label class="ci-field"><span>Agent</span><select class="ci-select" name="agent"><option value="">All agents</option><?php foreach ($fa as $r) echo '<option value="' . pci_h($r['a']) . '"' . ((string)$r['a'] === $agent ? ' selected' : '') . '>' . pci_h($alabel($r['a'])) . '</option>'; ?></select></label>
+	<?php echo pci_report_agent_dropdown($agent_state); ?>
 	<label class="ci-field"><span>Trend by</span><select class="ci-select" name="bucket"><option value="day"<?php echo $bucket === 'day' ? ' selected' : ''; ?>>Day</option><option value="week"<?php echo $bucket === 'week' ? ' selected' : ''; ?>>Week</option></select></label>
 	<label class="ci-field"><span>Grade</span><select class="ci-select" name="grade"><option value="">Any</option><?php foreach (['A', 'B', 'C', 'D', 'F'] as $g) echo '<option' . ($g === $grade ? ' selected' : '') . '>' . $g . '</option>'; ?></select></label>
 	<label class="ci-field"><span>Category</span><select class="ci-select" name="cat"><option value="">Any category</option><?php foreach ($fcats as $r) echo '<option value="' . pci_h($r['name']) . '"' . ($r['name'] === $cat ? ' selected' : '') . '>' . pci_h($r['name']) . '</option>'; ?></select></label>
 	<label class="ci-field"><span>Topic (exact)</span><input class="ci-input" type="text" name="topic" value="<?php echo pci_h($topic); ?>" placeholder="any topic"></label>
 	<label class="ci-field"><span>Customer sentiment</span><select class="ci-select" name="sent"><option value="">Any</option><?php foreach (['pos' => 'Positive', 'neu' => 'Neutral', 'neg' => 'Negative'] as $v => $l) echo '<option value="' . $v . '"' . ($v === $sentf ? ' selected' : '') . '>' . $l . '</option>'; ?></select></label>
 	<label class="ci-field"><span>Resolved</span><select class="ci-select" name="resolved"><option value="">Any</option><?php foreach (['yes' => 'Yes', 'no' => 'No', 'unclear' => 'Unclear'] as $v => $l) echo '<option value="' . $v . '"' . ($v === $resf ? ' selected' : '') . '>' . $l . '</option>'; ?></select></label>
-	<div class="ci-actions"><input type="submit" class="ci-btn ci-btn-primary" value="Apply"><a class="ci-btn" href="<?php echo pci_h($url(['from' => $def_from, 'to' => $def_to, 'agent' => '', 'grade' => '', 'cat' => '', 'topic' => '', 'tq' => '', 'sent' => '', 'resolved' => '', 'bucket' => 'day'])); ?>">Clear</a></div>
+	<div class="ci-actions"><input type="submit" class="ci-btn ci-btn-primary" value="Apply"><a class="ci-btn" href="<?php echo pci_h($url(['from' => $def_from, 'to' => $def_to, 'agents' => '', 'grade' => '', 'cat' => '', 'topic' => '', 'tq' => '', 'sent' => '', 'resolved' => '', 'bucket' => 'day'])); ?>">Clear</a></div>
 </form>
 <?php
 	$chips = [];
 	$chip = function ($label, $val, $over) use (&$chips, $url) { $chips[] = '<span class="ci-fchip">' . pci_h($label) . ': <b>' . pci_h($val) . '</b><a href="' . pci_h($url($over)) . '" title="Remove this filter" aria-label="Remove filter ' . pci_h($label) . '">&times;</a></span>'; };
 	if ($from !== $def_from || $to !== $def_to) $chip('Dates', $from === $to ? $from : $from . ' to ' . $to, ['from' => $def_from, 'to' => $def_to, 'bucket' => 'day']);
-	if ($agent !== '') $chip('Agent', $alabel($agent), ['agent' => '']);
+	if ($agent_state['filter']) $chip('Agents', pci_report_agent_summary($agent_state), ['agents' => '']);
 	if ($grade !== '') $chip('Grade', $grade, ['grade' => '']);
 	if ($cat !== '') $chip('Category', $cat, ['cat' => '']);
 	if ($topic !== '') $chip('Topic', $topic, ['topic' => '']);
 	if ($sentf !== '') $chip('Sentiment', ['pos' => 'Positive', 'neu' => 'Neutral', 'neg' => 'Negative'][$sentf], ['sent' => '']);
 	if ($resf !== '') $chip('Resolved', ucfirst($resf), ['resolved' => '']);
-	$chiphtml = $chips ? '<div class="ci-fchips"><span class="ci-muted">Active filters:</span>' . implode('', $chips) . '<a class="ci-fclear" href="' . pci_h($url(['from' => $def_from, 'to' => $def_to, 'agent' => '', 'grade' => '', 'cat' => '', 'topic' => '', 'tq' => '', 'sent' => '', 'resolved' => '', 'bucket' => 'day'])) . '">Clear all</a></div>' : '';
+	$chiphtml = $chips ? '<div class="ci-fchips"><span class="ci-muted">Active filters:</span>' . implode('', $chips) . '<a class="ci-fclear" href="' . pci_h($url(['from' => $def_from, 'to' => $def_to, 'agents' => '', 'grade' => '', 'cat' => '', 'topic' => '', 'tq' => '', 'sent' => '', 'resolved' => '', 'bucket' => 'day'])) . '">Clear all</a></div>' : '';
 	echo '<div class="ci-grid">' . pci_card('Filters', $chiphtml . ob_get_clean(), 'ci-c12') . '</div>';
 
 	if ($scored === 0) {
@@ -332,7 +341,7 @@
 <div class="ci-tablewrap"><table class="ci-table" id="agent-table"><thead><tr><th>Rank</th><th>Agent</th><th class="ci-num">Calls (n)</th><th class="ci-num">Raw avg</th><th class="ci-num">Shrunk score</th><th>Grade</th><th class="ci-num">A-B share</th><th class="ci-num">F share</th><th>Customer sentiment</th><th class="ci-num">Resolved</th></tr></thead><tbody>
 <?php $rank = 0; foreach ($agents as $a) { $ranked = (int)$a['n'] >= $MIN_CALLS; if ($ranked) $rank++; ?>
 <tr><td><?php echo $ranked ? pci_h($rank) : '<span class="ci-muted" title="needs at least ' . (int)$MIN_CALLS . ' scored calls">&ndash;</span>'; ?></td>
-	<td><a class="ci-agent-link" href="<?php echo pci_h($url(['agent' => $a['a']])); ?>" title="Filter by this agent"><?php echo pci_h($alabel($a['a'])); ?></a></td><td class="ci-num"><?php echo pci_h($a['n']); ?></td>
+	<td><?php if ((string)$a['a'] !== '') { ?><a class="ci-agent-link" href="<?php echo pci_h($url(['agents' => $a['a']])); ?>" title="Filter by this agent"><?php echo pci_h($alabel($a['a'])); ?></a><?php } else { echo pci_h($alabel($a['a'])); } ?></td><td class="ci-num"><?php echo pci_h($a['n']); ?></td>
 	<td class="ci-num"><?php echo pci_h(svg_n($a['av'], 1)); ?></td><td class="ci-num"><b><?php echo pci_h(svg_n($a['shrunk'], 1)); ?></b></td>
 	<td><?php echo pci_grade_badge(svg_grade_for($a['shrunk'])); ?></td>
 	<td class="ci-num"><?php echo pci_h($pct($a['ab'])); ?></td><td class="ci-num"><?php echo pci_h($pct($a['f'])); ?></td>

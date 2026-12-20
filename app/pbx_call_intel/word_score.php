@@ -2,6 +2,7 @@
 	require_once dirname(__DIR__, 2) . "/resources/require.php";
 	require_once "resources/check_auth.php";
 	require_once __DIR__ . "/resources/functions.php";
+	require_once __DIR__ . "/resources/report_agents.php";
 
 	if (!permission_exists('pbx_call_intel_view')) { echo "access denied"; exit; }
 
@@ -18,10 +19,13 @@
 	$from = (isset($_GET['from']) && $ok($_GET['from'])) ? $_GET['from'] : date('Y-m-d', strtotime('-29 days'));
 	if ($from > $to) { $x = $from; $from = $to; $to = $x; }
 
+	$agent_state = pci_report_agent_state($database, $domain_uuid);
 	$base_q = ['from' => $from, 'to' => $to];
 	if ($domain_uuid !== $own_domain) $base_q['domain'] = $domain_uuid;
+	if ($agent_state['filter']) $base_q['agents'] = $agent_state['param'];
 	$pool_where = " c.domain_uuid = :d and c.start_stamp >= cast(:f as date) and c.start_stamp < cast(:t as date) + 1 and c.status = 'done' and c.duration_s >= 60 and not c.internal";
 	$pool_p = ['d' => $domain_uuid, 'f' => $from, 't' => $to];
+	$pool_where .= pci_report_agent_sql_filter($agent_state, $pool_p, 'c.agent_extension', 'ag');
 
 	$rules = $database->select("select uuid, name, phrases, scope, used_points, weight, enabled from v_pbx_ci_word_rules where domain_uuid = :d order by enabled desc, insert_date, uuid", ['d' => $domain_uuid], 'all');
 	if (!is_array($rules)) $rules = [];
@@ -41,6 +45,7 @@
 <form method="get" class="ci-grid" style="margin-bottom:16px"><section class="ci-card ci-c12"><div class="ci-card-b"><div class="ci-filters">
 	<div><label>From</label><input class="ci-input" type="date" name="from" value="<?php echo pci_h($from); ?>"></div>
 	<div><label>To</label><input class="ci-input" type="date" name="to" value="<?php echo pci_h($to); ?>"></div>
+	<?php echo pci_report_agent_dropdown($agent_state); ?>
 	<?php if ($domain_uuid !== $own_domain) echo '<input type="hidden" name="domain" value="' . pci_h($domain_uuid) . '">'; ?>
 	<div class="ci-actions"><button type="submit" class="ci-btn ci-btn-primary">Apply</button></div>
 </div><p class="ci-muted ci-small" style="margin:10px 0 0">Pool: <?php echo (int)$pool; ?> finished external calls of at least 60 seconds, <?php echo pci_h($from); ?> to <?php echo pci_h($to); ?>. Click a count to open its calls. Rules are managed under <a href="word_usage.php">Questionnaire &rarr; Word usage</a>.</p></div></section></form>

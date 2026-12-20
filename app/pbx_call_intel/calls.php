@@ -2,6 +2,7 @@
 	require_once dirname(__DIR__, 2) . "/resources/require.php";
 	require_once "resources/check_auth.php";
 	require_once __DIR__ . "/resources/functions.php";
+	require_once __DIR__ . "/resources/report_agents.php";
 	require_once __DIR__ . "/resources/svg.php";
 
 	if (!permission_exists('pbx_call_intel_view')) { echo "access denied"; exit; }
@@ -15,7 +16,7 @@
 	$vd = function ($v) { return (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v, $m) && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) ? $v : ''; };
 	$from = $vd($gs('from'));
 	$to = $vd($gs('to'));
-	$agent = preg_replace('/[^0-9A-Za-z_*#+-]/', '', $gs('agent'));
+	$agent_state = pci_report_agent_state($database, $domain_uuid);
 	$grade = in_array($gs('grade'), ['A', 'B', 'C', 'D', 'F', 'none'], true) ? $gs('grade') : '';
 	$resolved = in_array($gs('resolved'), ['yes', 'no', 'unclear'], true) ? $gs('resolved') : '';
 	$cat = mb_substr($gs('cat'), 0, 100);
@@ -55,7 +56,7 @@
 	}
 	if ($from !== '') { $sql .= " and c.start_stamp >= cast(:from as date)"; $p['from'] = $from; }
 	if ($to !== '') { $sql .= " and c.start_stamp < cast(:to as date) + 1"; $p['to'] = $to; }
-	if ($agent !== '') { $sql .= " and c.agent_extension = :agent"; $p['agent'] = $agent; }
+	$sql .= pci_report_agent_sql_filter($agent_state, $p, 'c.agent_extension', 'ag');
 	if ($grade === 'none') $sql .= " and s.total_score is null";
 	elseif ($grade !== '') {
 		$sql .= " and s.total_score is not null and coalesce(s.grade, case when round(s.total_score, 1) >= 90 then 'A' when round(s.total_score, 1) >= 80 then 'B' when round(s.total_score, 1) >= 70 then 'C' when round(s.total_score, 1) >= 60 then 'D' else 'F' end) = :grade";
@@ -80,17 +81,13 @@
 	$rows = $database->select($sql, $p, 'all');
 	if (!is_array($rows)) $rows = [];
 
-	$base = ['q' => $q, 'from' => $from, 'to' => $to, 'agent' => $agent, 'grade' => $grade, 'resolved' => $resolved, 'cat' => $cat, 'topic' => $topicf, 'sent' => $sentf, 'kind' => $kind,
+	$base = ['q' => $q, 'from' => $from, 'to' => $to, 'agents' => $agent_state['param'], 'grade' => $grade, 'resolved' => $resolved, 'cat' => $cat, 'topic' => $topicf, 'sent' => $sentf, 'kind' => $kind,
 		'min_dur' => $gs('min_dur'), 'max_dur' => $gs('max_dur'), 'min_score' => $min_score, 'max_score' => $max_score];
 	$qs = function ($over = []) use ($base, $sort, $dir) {
 		$a = array_merge($base, ['sort' => $sort, 'dir' => $dir], $over);
 		return 'calls.php?' . http_build_query(array_filter($a, function ($v) { return $v !== '' && $v !== null; }));
 	};
 
-	$agents = $database->select("select c.agent_extension ext, max(e.effective_caller_id_name) nm from v_pbx_ci_calls c
-		left join v_extensions e on e.domain_uuid = c.domain_uuid and e.extension = c.agent_extension
-		where c.domain_uuid = :d and c.agent_extension is not null group by 1 order by 1", ['d' => $domain_uuid], 'all');
-	if (!is_array($agents)) $agents = [];
 	$catnames = $database->select("select distinct name from v_pbx_ci_call_categories where domain_uuid = :d order by 1", ['d' => $domain_uuid], 'all');
 	if (!is_array($catnames)) $catnames = [];
 
@@ -105,8 +102,7 @@
 	<label class="ci-field ci-f-wide"><span>Search (agent, topic, summary)</span><input class="ci-input" type="search" name="q" value="<?php echo pci_h($q); ?>" placeholder="Search calls"></label>
 	<label class="ci-field"><span>From</span><input class="ci-input" type="date" name="from" value="<?php echo pci_h($from); ?>"></label>
 	<label class="ci-field"><span>To</span><input class="ci-input" type="date" name="to" value="<?php echo pci_h($to); ?>"></label>
-	<label class="ci-field"><span>Agent</span><select class="ci-select" name="agent"><?php echo $opt('', 'All agents', $agent);
-		foreach ($agents as $a) echo $opt($a['ext'], trim((string)$a['nm']) !== '' ? $a['nm'] . ' (' . $a['ext'] . ')' : $a['ext'], $agent); ?></select></label>
+	<?php echo pci_report_agent_dropdown($agent_state); ?>
 	<label class="ci-field"><span>Grade</span><select class="ci-select" name="grade"><?php echo $opt('', 'Any grade', $grade);
 		foreach (['A', 'B', 'C', 'D', 'F'] as $g) echo $opt($g, $g, $grade); echo $opt('none', 'Not scored', $grade); ?></select></label>
 	<label class="ci-field"><span>Resolved</span><select class="ci-select" name="resolved"><?php echo $opt('', 'Any', $resolved) . $opt('yes', 'Yes', $resolved) . $opt('no', 'No', $resolved) . $opt('unclear', 'Unclear', $resolved); ?></select></label>
@@ -123,7 +119,7 @@
 </form>
 <?php
 	$chips = [];
-	foreach (['from' => ['From', $from], 'to' => ['To', $to], 'agent' => ['Agent', $agent], 'grade' => ['Grade', $grade], 'resolved' => ['Resolved', $resolved], 'cat' => ['Category', $cat], 'topic' => ['Topic', $topicf],
+	foreach (['from' => ['From', $from], 'to' => ['To', $to], 'agents' => ['Agents', $agent_state['filter'] ? pci_report_agent_summary($agent_state) : ''], 'grade' => ['Grade', $grade], 'resolved' => ['Resolved', $resolved], 'cat' => ['Category', $cat], 'topic' => ['Topic', $topicf],
 		'sent' => ['Sentiment', ['pos' => 'Positive', 'neu' => 'Neutral', 'neg' => 'Negative'][$sentf] ?? ''], 'kind' => ['Calls', $kind]] as $ck => [$cl, $cv])
 		if ($cv !== '') $chips[] = '<span class="ci-fchip">' . pci_h($cl) . ': <b>' . pci_h($cv) . '</b><a href="' . pci_h($qs([$ck => '', 'page' => 1])) . '" title="Remove this filter" aria-label="Remove filter ' . pci_h($cl) . '">&times;</a></span>';
 	$chiphtml = $chips ? '<div class="ci-fchips"><span class="ci-muted">Active filters:</span>' . implode('', $chips) . '<a class="ci-fclear" href="calls.php">Clear all</a></div>' : '';

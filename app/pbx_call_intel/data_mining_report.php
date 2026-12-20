@@ -2,6 +2,7 @@
 	require_once dirname(__DIR__, 2) . "/resources/require.php";
 	require_once "resources/check_auth.php";
 	require_once __DIR__ . "/resources/functions.php";
+	require_once __DIR__ . "/resources/report_agents.php";
 
 	if (!permission_exists('pbx_call_intel_view')) { echo "access denied"; exit; }
 
@@ -19,8 +20,10 @@
 	$from = (isset($_GET['from']) && $ok($_GET['from'])) ? $_GET['from'] : date('Y-m-d', strtotime('-29 days'));
 	if ($from > $to) { $x = $from; $from = $to; $to = $x; }
 
+	$agent_state = pci_report_agent_state($database, $domain_uuid);
 	$base_q = ['from' => $from, 'to' => $to];
 	if ($domain_uuid !== $own_domain) $base_q['domain'] = $domain_uuid;
+	if ($agent_state['filter']) $base_q['agents'] = $agent_state['param'];
 	$back = 'data_mining_reports.php?' . http_build_query($base_q);
 	$url = function ($extra = []) use ($base_q) { return 'data_mining_report.php?' . http_build_query(array_merge($base_q, $extra)); };
 
@@ -85,6 +88,7 @@
 	$question = ($qid !== '') ? $database->select("select uuid, question, answers from v_pbx_ci_dm_questions where uuid = :q and domain_uuid = :d", ['q' => $qid, 'd' => $domain_uuid], 'row') : null;
 	$pool_where = " c.domain_uuid = :d and c.start_stamp >= cast(:f as date) and c.start_stamp < cast(:t as date) + 1 and c.status = 'done' and c.duration_s >= 60 and not c.internal";
 	$pool_p = ['d' => $domain_uuid, 'f' => $from, 't' => $to];
+	$pool_where .= pci_report_agent_sql_filter($agent_state, $pool_p, 'c.agent_extension', 'ag');
 	$pool = (int)$database->select("select count(*) from v_pbx_ci_calls c where" . $pool_where, $pool_p, 'column');
 
 	$total = 0; $pages = 1; $rows = [];
@@ -113,6 +117,14 @@
 <?php echo pci_dm_nav('data_mining_reports.php'); ?>
 <div class="ci-grid" style="margin-bottom:12px"><div class="ci-c12" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
 	<a class="ci-btn ci-btn-sm" href="<?php echo pci_h($back); ?>">&larr; Return</a>
+	<form method="get" style="display:flex;gap:8px;align-items:end;margin:0">
+		<input type="hidden" name="from" value="<?php echo pci_h($from); ?>"><input type="hidden" name="to" value="<?php echo pci_h($to); ?>">
+		<?php if ($domain_uuid !== $own_domain) echo '<input type="hidden" name="domain" value="' . pci_h($domain_uuid) . '">'; ?>
+		<?php if ($qid !== '') echo '<input type="hidden" name="question" value="' . pci_h($qid) . '">'; ?>
+		<?php if ($answer !== null) echo '<input type="hidden" name="answer" value="' . pci_h((string)$answer) . '">'; ?>
+		<?php echo pci_report_agent_dropdown($agent_state); ?>
+		<button type="submit" class="ci-btn ci-btn-sm">Apply</button>
+	</form>
 	<span class="ci-muted ci-small"><?php echo pci_h($from); ?> to <?php echo pci_h($to); ?> · <?php echo (int)$pool; ?> eligible calls in pool</span>
 </div></div>
 <?php
