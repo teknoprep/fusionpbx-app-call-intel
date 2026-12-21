@@ -268,3 +268,14 @@ a.ci-kpi:hover{box-shadow:0 0 0 2px var(--ci-blue)}
 .ci-hits{font-size:13px;line-height:1.5}
 .ci-hits div+div{margin-top:3px}
 @media (max-width:760px){.ci-wgrid{grid-template-columns:minmax(0,1fr)}}
+
+/* modal popups (Voice profiles edit 75% of screen, merge chooser) */
+dialog.ci-modal{width:75vw;height:75vh;max-width:75vw;max-height:75vh;padding:0;border:1px solid var(--ci-line2);border-radius:10px;box-shadow:0 20px 60px rgba(0,28,36,.35);background:#fff;color:var(--ci-text);overflow:hidden}
+dialog.ci-modal::backdrop{background:rgba(0,28,36,.45)}
+dialog.ci-modal.ci-modal-sm{width:45vw;height:auto;max-height:80vh;max-width:45vw}
+.ci-modal-b{display:flex;flex-direction:column;height:100%;margin:0}
+.ci-modal-h{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-bottom:1px solid var(--ci-line)}
+.ci-modal-h h2{margin:0;font-size:17px}
+.ci-modal-x{border:0;background:transparent;font-size:24px;line-height:1;cursor:pointer;color:var(--ci-muted);padding:0 4px}
+.ci-modal-body{padding:18px 22px;overflow:auto;flex:1 1 auto;display:flex;flex-direction:column;gap:14px}
+.ci-modal-f{display:flex;justify-content:flex-end;gap:10px;padding:12px 20px;border-top:1px solid var(--ci-line);background:#fafafa}

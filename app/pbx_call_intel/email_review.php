@@ -117,12 +117,16 @@
 		else {
 			$ok = false;
 			try {
+				$email_settings = new settings(['database' => $database, 'domain_uuid' => $domain_uuid]);
 				$email = new email(['domain_uuid' => $domain_uuid]);
-				$email->recipients = array_values($recips);
+				$email->recipients = implode(', ', array_values($recips));
 				$email->subject = $subject;
 				$email->body = $build_html($message);
+				$email->from_address = (string)$email_settings->get('email', 'smtp_from', '');
+				$email->from_name = (string)$email_settings->get('email', 'smtp_from_name', '');
 				$res = $email->send(); $ok = ($res === true || $res === 'Added to queue');
-			} catch (Throwable $ex) { $ok = false; }
+				if (!$ok) { error_log('pbx_call_intel review_email failed: ' . (is_string($res) ? $res : json_encode($res)) . ' ' . (string)$email->error); }
+			} catch (Throwable $ex) { error_log('pbx_call_intel review_email exception: ' . $ex->getMessage()); $ok = false; }
 			pci_audit($database, $domain_uuid, 'review_email', 'v_pbx_ci_calls:' . $id, ['call' => $id, 'to' => array_values($recips), 'subject' => $subject, 'success' => $ok]);
 			if ($ok) { message::add('Review email sent to ' . implode(', ', $recips)); header('Location: call.php?id=' . urlencode($id)); exit; }
 			message::add('The email could not be sent. Check the FusionPBX email settings.', 'negative');

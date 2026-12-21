@@ -36,7 +36,7 @@
 				$out[] = ['id' => $k, 'name' => $nm, 'label' => $nm !== '' ? $nm . ' (' . $ext . ')' : 'ext ' . $ext, 'n' => (int)$r['n']];
 			} else {
 				$nm = trim((string)($r['pn'] ?? '')); if ($nm === '') $nm = substr($k, 2);
-				$out[] = ['id' => $k, 'name' => $nm, 'label' => $nm . ' (no extension)', 'n' => (int)$r['n']];
+				$out[] = ['id' => $k, 'name' => $nm, 'label' => $nm . ' (no ext)', 'n' => (int)$r['n']];
 			}
 		}
 		usort($out, function ($a, $b) { $c = strcasecmp($a['name'] !== '' ? $a['name'] : $a['id'], $b['name'] !== '' ? $b['name'] : $b['id']); return $c !== 0 ? $c : strcmp($a['id'], $b['id']); });
