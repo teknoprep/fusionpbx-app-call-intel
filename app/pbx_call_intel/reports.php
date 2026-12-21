@@ -4,6 +4,7 @@
 	require_once __DIR__ . "/resources/functions.php";
 	require_once __DIR__ . "/resources/report_agents.php";
 	require_once __DIR__ . "/resources/word_labels.php";
+	require_once __DIR__ . "/resources/report_external.php";
 	require_once __DIR__ . "/resources/svg.php";
 
 	if (!permission_exists('pbx_call_intel_view')) { echo "access denied"; exit; }
@@ -365,16 +366,21 @@
 		echo '<div class="ci-grid">' . pci_card('Average points by agent and item', $b, 'ci-c12') . '</div>';
 	}
 
-	// ---- low-score queue (collapsed by default, paginated)
+	// external party (number + first AI-named customer) for the rows shown on this page only
+	$report_per = 25;
+	$report_pages = max(1, (int)ceil($scored / $report_per));
+	if ($report_page > $report_pages) $report_page = $report_pages;
+	$report_rows = $scored > 0 ? $all("select call_uuid, call_start, a, total_score, g, reviewed_at, resolved, topic from b order by call_start desc, call_uuid desc limit $report_per offset " . (($report_page - 1) * $report_per)) : [];
+	$ext_info = pci_report_externals($database, $domain_uuid, array_merge(array_column($queue, 'call_uuid'), array_column($report_rows, 'call_uuid')));
 	$queue_pager = '<div class="ci-pager" style="padding:12px 0 0;border:0;justify-content:space-between">'
 		. ($queue_page > 1 ? '<a href="' . pci_h($url(['lc_page' => $queue_page - 1, 'rc_page' => $report_page > 1 ? $report_page : ''])) . '">&laquo; Prev</a>' : '<span></span>')
 		. '<span>Page ' . (int)$queue_page . ' of ' . (int)$queue_pages . ' (' . (int)$queue_total . ' call' . ($queue_total === 1 ? '' : 's') . ')</span>'
 		. ($queue_page < $queue_pages ? '<a href="' . pci_h($url(['lc_page' => $queue_page + 1, 'rc_page' => $report_page > 1 ? $report_page : ''])) . '">Next &raquo;</a>' : '<span></span>') . '</div>';
 	ob_start(); ?>
 <p class="ci-muted ci-small" style="margin:0 0 10px">Score below 60 or a resolution miss, not yet reviewed, lowest first.</p>
-<div class="ci-tablewrap"><table class="ci-table" id="queue"><thead><tr><th>Call start</th><th>Agent</th><th class="ci-num">Score</th><th>Grade</th><th class="ci-num">Resolution</th><th></th><th></th></tr></thead><tbody>
+<div class="ci-tablewrap"><table class="ci-table" id="queue"><thead><tr><th>Call start</th><th>Agent</th><th>Caller / called</th><th class="ci-num">Score</th><th>Grade</th><th class="ci-num">Resolution</th><th></th><th></th></tr></thead><tbody>
 <?php foreach ($queue as $r) { ?>
-<tr><td class="ci-nw"><?php echo pci_h(substr((string)$r['call_start'], 0, 16)); ?></td><td><?php echo pci_h($alabel($r['a'])); ?></td><td class="ci-num"><?php echo pci_h(svg_n($r['total_score'], 1)); ?></td>
+<tr><td class="ci-nw"><?php echo pci_h(substr((string)$r['call_start'], 0, 16)); ?></td><td><?php echo pci_h($alabel($r['a'])); ?></td><td><?php echo pci_external_cell($ext_info, $r['call_uuid']); ?></td><td class="ci-num"><?php echo pci_h(svg_n($r['total_score'], 1)); ?></td>
 	<td><?php echo pci_grade_badge($r['g']); ?></td><td class="ci-num"><?php echo pci_h($r['res_pts'] === null ? 'n/a' : svg_n($r['res_pts'], 0)); ?></td>
 	<td><a href="call.php?id=<?php echo pci_h(urlencode($r['call_uuid'])); ?>">Open</a></td>
 	<td><?php if ($can_review) { ?><form method="post" style="margin:0"><input type="hidden" name="score" value="<?php echo pci_h($r['score_uuid']); ?>"><input type="hidden" name="domain" value="<?php echo pci_h($domain_uuid); ?>">
@@ -383,7 +389,7 @@
 		<?php if ($queue_page > 1) echo '<input type="hidden" name="lc_page" value="' . (int)$queue_page . '">'; ?>
 		<input type="hidden" name="<?php echo pci_h($token['name']); ?>" value="<?php echo pci_h($token['hash']); ?>">
 		<input type="submit" name="mark_reviewed" class="ci-btn ci-btn-sm" value="Mark reviewed"></form><?php } ?></td></tr>
-<?php } if (!$queue) echo '<tr><td colspan="7" class="ci-empty">Nothing to review.</td></tr>'; ?>
+<?php } if (!$queue) echo '<tr><td colspan="8" class="ci-empty">Nothing to review.</td></tr>'; ?>
 </tbody></table></div>
 <?php echo $queue_pager; ?>
 <?php
@@ -391,23 +397,19 @@
 	echo '<div class="ci-grid"><details class="ci-card ci-c12 ci-flat" id="low-score-queue"' . ($queue_page > 1 ? ' open' : '') . '><summary style="cursor:pointer;padding:16px 20px;font-weight:700;font-size:15px">Low-score queue (' . (int)$queue_total . ') <span class="ci-muted ci-small" style="font-weight:400">&mdash; click to ' . ($queue_page > 1 ? 'collapse' : 'expand') . '</span></summary><div class="ci-card-b">' . $queue_body . '</div></details></div>';
 
 	// ---- calls in this report (collapsed by default, paginated; same CTE and filters as the report figures)
-	$report_per = 25;
-	$report_pages = max(1, (int)ceil($scored / $report_per));
-	if ($report_page > $report_pages) $report_page = $report_pages;
-	$report_rows = $scored > 0 ? $all("select call_uuid, call_start, a, total_score, g, reviewed_at, resolved, topic from b order by call_start desc, call_uuid desc limit $report_per offset " . (($report_page - 1) * $report_per)) : [];
 	$report_pager = '<div class="ci-pager" style="padding:12px 0 0;border:0;justify-content:space-between">'
 		. ($report_page > 1 ? '<a href="' . pci_h($url(['rc_page' => $report_page - 1, 'lc_page' => $queue_page > 1 ? $queue_page : ''])) . '">&laquo; Prev</a>' : '<span></span>')
 		. '<span>Page ' . (int)$report_page . ' of ' . (int)$report_pages . ' (' . (int)$scored . ' call' . ($scored === 1 ? '' : 's') . ')</span>'
 		. ($report_page < $report_pages ? '<a href="' . pci_h($url(['rc_page' => $report_page + 1, 'lc_page' => $queue_page > 1 ? $queue_page : ''])) . '">Next &raquo;</a>' : '<span></span>') . '</div>';
 	ob_start(); ?>
-<div class="ci-tablewrap"><table class="ci-table" id="report-calls"><thead><tr><th>Call start</th><th>Agent</th><th class="ci-num">Score</th><th>Grade</th><th>Topic</th><th>Resolved</th><th>Reviewed</th><th></th></tr></thead><tbody>
+<div class="ci-tablewrap"><table class="ci-table" id="report-calls"><thead><tr><th>Call start</th><th>Agent</th><th>Caller / called</th><th class="ci-num">Score</th><th>Grade</th><th>Topic</th><th>Resolved</th><th>Reviewed</th><th></th></tr></thead><tbody>
 <?php foreach ($report_rows as $r) { ?>
-<tr><td class="ci-nw"><?php echo pci_h(substr((string)$r['call_start'], 0, 16)); ?></td><td><?php echo pci_h($alabel($r['a'])); ?></td><td class="ci-num"><?php echo pci_h($r['total_score'] === null ? '&ndash;' : svg_n($r['total_score'], 1)); ?></td>
+<tr><td class="ci-nw"><?php echo pci_h(substr((string)$r['call_start'], 0, 16)); ?></td><td><?php echo pci_h($alabel($r['a'])); ?></td><td><?php echo pci_external_cell($ext_info, $r['call_uuid']); ?></td><td class="ci-num"><?php echo pci_h($r['total_score'] === null ? '&ndash;' : svg_n($r['total_score'], 1)); ?></td>
 	<td><?php echo pci_grade_badge($r['g']); ?></td><td><?php echo pci_h($r['topic'] ?? ''); ?></td>
 	<td><?php echo in_array($r['resolved'], ['yes', 'no', 'unclear'], true) ? '<span class="ci-res ci-res-' . pci_h($r['resolved']) . '">' . pci_h(ucfirst($r['resolved'])) . '</span>' : '<span class="ci-muted">&ndash;</span>'; ?></td>
 	<td class="ci-nw"><?php echo !empty($r['reviewed_at']) ? pci_h(substr((string)$r['reviewed_at'], 0, 10)) : '<span class="ci-muted">not yet</span>'; ?></td>
 	<td><a href="call.php?id=<?php echo pci_h(urlencode($r['call_uuid'])); ?>">Open</a></td></tr>
-<?php } if (!$report_rows) echo '<tr><td colspan="8" class="ci-empty">' . ($scored > 0 ? 'No calls on this page.' : 'No calls in this report for these filters.') . '</td></tr>'; ?>
+<?php } if (!$report_rows) echo '<tr><td colspan="9" class="ci-empty">' . ($scored > 0 ? 'No calls on this page.' : 'No calls in this report for these filters.') . '</td></tr>'; ?>
 </tbody></table></div>
 <?php echo $report_pager; ?>
 <?php
