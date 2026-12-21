@@ -295,6 +295,8 @@
 		$ap_ev = json_decode((string)($tr['agent_person_evidence'] ?? ''), true);
 		$ap_title = is_array($ap_ev) ? implode(' | ', array_map('strval', $ap_ev)) : (string)($tr['agent_person_evidence'] ?? '');
 		$ap_txt = ($ap_name !== '' ? $ap_name : 'unknown') . ($ap_conf !== null ? ' (AI ' . round($ap_conf * 100) . '%)' : '');
+		$ap_ext = trim((string)($tr['agent_person_extension'] ?? ''));
+		if ($ap_name !== '' && $ap_ext !== '') $ap_txt .= ' - own extension ' . $ap_ext;
 		$ap_row = pci_kv('Identified agent', '<span title="' . pci_h($ap_title) . '">' . pci_h($ap_txt) . '</span>');
 	}
 	// sentiment on the -5..+5 scale: quarter table first, scorer averages (-1..+1) x5 as fallback

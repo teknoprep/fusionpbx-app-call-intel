@@ -87,9 +87,23 @@ def clean(res, text, roster):
     return {"person": person, "matched_staff": matched, "source": src, "confidence": round(conf, 2), "evidence": ev, "reason": reason}
 
 
-def _store(conn, tr_uuid, person, source, conf, evidence):
-    q(conn, "update v_pbx_ci_transcripts set agent_person=%s, agent_person_source=%s, agent_person_confidence=%s, agent_person_evidence=%s where uuid=%s",
-      (person, source, conf, json.dumps(evidence or []), tr_uuid))
+def _store(conn, tr_uuid, person, source, conf, evidence, ext=None):
+    q(conn, "update v_pbx_ci_transcripts set agent_person=%s, agent_person_source=%s, agent_person_confidence=%s, agent_person_evidence=%s, agent_person_extension=%s where uuid=%s",
+      (person, source, conf, json.dumps(evidence or []), ext, tr_uuid))
+
+
+def link_extension(conn, call, tr_uuid, person, conf):
+    """Try to tie the identified person to their own extension. Stored on the transcript; the call's extension is only filled when it is
+    blank (never overwrites a known or manually set extension). Returns the extension or None."""
+    if not person or (conf or 0) < LOW_CONF:
+        return None
+    ext = agent_label.person_extension(conn, call, person)
+    if ext:
+        q(conn, "update v_pbx_ci_transcripts set agent_person_extension=%s where uuid=%s", (ext, tr_uuid))
+        if not (call.get("agent_extension") or "").strip() and call.get("agent_source") != "manual":
+            q(conn, "update v_pbx_ci_calls set agent_extension=%s, agent_source='ai_person', update_date=now() where uuid=%s "
+                    "and coalesce(agent_extension,'')='' and coalesce(agent_source,'')<>'manual'", (ext, call["uuid"]))
+    return ext
 
 
 def identify(conn, call, tr, settings, key, chat_fn=openrouter.chat):
@@ -111,6 +125,10 @@ def identify(conn, call, tr, settings, key, chat_fn=openrouter.chat):
             raise ValueError("not an object")
         out = clean(raw, text, roster)
         _store(conn, tr["uuid"], out["person"], "ai_" + out["source"], out["confidence"], out["evidence"])
+        try:
+            out["extension"] = link_extension(conn, call, tr["uuid"], out["person"], out["confidence"])
+        except Exception as e:       # noqa  (never affects identification)
+            log.warning("agent_person extension link failed call=%s: %s", str(call.get("uuid"))[:8], type(e).__name__)
     except Exception as e:           # noqa
         log.warning("agent_person failed call=%s: %s", str(call.get("uuid"))[:8], type(e).__name__)
         out = None
@@ -136,7 +154,19 @@ def main():
     ap.add_argument("--domain", default="")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--limit-usd", type=float, default=1.0)
+    ap.add_argument("--rematch", action="store_true", help="no AI: link already-identified people to extensions")
     a = ap.parse_args()
+    if a.rematch:
+        import common
+        conn = common.connect(); n = {"checked": 0, "linked": 0, "filled_call_extension": 0}
+        for r in q(conn, "select t.uuid tu, t.agent_person p, t.agent_person_confidence cf, c.* from v_pbx_ci_transcripts t join v_pbx_ci_calls c on c.uuid=t.call_uuid "
+                         "where t.agent_person is not null and t.agent_person_source='ai_spoken'" + (" and c.domain_uuid=%s" if a.domain else ""), [a.domain] if a.domain else None):
+            n["checked"] += 1
+            before = (r.get("agent_extension") or "").strip()
+            ext = link_extension(conn, r, r["tu"], r["p"], float(r["cf"] or 0))
+            n["linked"] += 1 if ext else 0
+            n["filled_call_extension"] += 1 if (ext and not before) else 0
+        print(json.dumps(n)); return
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         sys.exit("OPENROUTER_API_KEY not set")

@@ -172,6 +172,35 @@ def ext_name(conn, call):
     return n
 
 
+def match_extension(person, exts, prefer=None):
+    """Extension whose name is the AI-identified person: first name equal, and a last name / initial that does not contradict.
+    exts = [(extension, name)]. The call's own extension wins when it fits. Ambiguous or no match -> None."""
+    parts = re.findall(r"[A-Za-z][A-Za-z'\u2019-]*", str(person or ""))
+    if not parts or not is_person(person):
+        return None
+    first = _norm(parts[0]); last = _norm(parts[-1]) if len(parts) > 1 else ""
+    hits = []
+    for ext, name in exts:
+        if not is_person(name):
+            continue
+        np_ = re.findall(r"[A-Za-z][A-Za-z'\u2019-]*", str(name))
+        if _norm(np_[0]) != first:
+            continue
+        if last and len(np_) > 1:
+            el = _norm(np_[-1])
+            if not (el == last or (len(el) == 1 and last.startswith(el))):
+                continue
+        hits.append(str(ext))
+    if prefer is not None and str(prefer) in hits:
+        return str(prefer)
+    return hits[0] if len(hits) == 1 else None
+
+
+def person_extension(conn, call, person):
+    rows = q(conn, "select extension e, effective_caller_id_name n from v_extensions where domain_uuid=%s", (call["domain_uuid"],))
+    return match_extension(person, [(r["e"], r["n"]) for r in rows], call.get("agent_extension"))
+
+
 def staff(conn, domain_uuid):
     return sorted({(r["n"] or "").strip() for r in q(conn, "select effective_caller_id_name n from v_extensions where domain_uuid=%s", (domain_uuid,))
                    if is_person(r["n"])})

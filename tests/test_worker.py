@@ -954,3 +954,19 @@ class DataMiningTests(unittest.TestCase):
         t = self.dm.transcript_for({"words": [{"w": "hi", "s": 0, "spk": 0, "r": "agent"}, {"w": "yo", "s": 1, "spk": 1, "r": "customer"}], "text": "x"})
         self.assertEqual(t, "[Agent] hi \n[Customer] yo")
         self.assertEqual(self.dm.transcript_for({"words": [], "text": " plain "}), "plain")
+
+
+class ExtMatch(unittest.TestCase):
+    def test_match_extension(self):
+        import agent_label
+        ex = [("302", "Derek M"), ("301", "Matt S"), ("108", "Nicholas Wade"), ("101", "LMR Office"), ("110", "Sam A"), ("111", "Sam B")]
+        m = agent_label.match_extension
+        self.assertEqual(m("Derek", ex), "302")
+        self.assertEqual(m("Derek Miller", ex), "302")
+        self.assertIsNone(m("Derek Smith", ex))
+        self.assertEqual(m("Nicholas Wade", ex), "108")
+        self.assertIsNone(m("Sam", ex))                  # ambiguous
+        self.assertEqual(m("Sam", ex, prefer="111"), "111")
+        self.assertEqual(m("Sam Allen", ex), "110")
+        self.assertIsNone(m("Zed", ex))
+        self.assertIsNone(m("LMR", ex))
