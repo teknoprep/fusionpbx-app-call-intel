@@ -4,6 +4,45 @@
 	// URL/request contract: agents=101,103 (subset), agents=none (none), omitted = all.
 	// agents_form=1 lets a submitted form express "all checkboxes unchecked".
 
+	// Person mode: when the domain has "Identify the speaking agent with AI" on, reports group by the identified person.
+	// Key per call: 'e:<ext>' (person linked to an extension, or no confident person), 'p:<slug>' (person without an extension), '' (unknown).
+	function pci_report_person_mode($database, $domain_uuid) {
+		$v = $database->select("select agent_person_ai from v_pbx_ci_settings where domain_uuid = :d", ['d' => $domain_uuid], 'column');
+		return $v === true || $v === 't' || $v === '1' || $v === 1;
+	}
+
+	/** SQL scalar expression: the agent key of call alias $a (needs $a.uuid and $a.agent_extension). No user input inside. */
+	function pci_agent_key_sql($a = 'c') {
+		return "coalesce((select case when tp.agent_person is not null and btrim(tp.agent_person) <> '' and coalesce(tp.agent_person_confidence, 0) >= 0.7"
+			. " and coalesce(tp.agent_person_source, '') in ('ai_spoken', 'ai_context', 'ai_extension')"
+			. " then (case when coalesce(tp.agent_person_extension, '') <> '' then 'e:' || tp.agent_person_extension"
+			. " else 'p:' || regexp_replace(lower(btrim(tp.agent_person)), '[^a-z0-9]+', '_', 'g') end) end"
+			. " from v_pbx_ci_transcripts tp where tp.call_uuid = $a.uuid order by tp.insert_date desc limit 1),"
+			. " case when coalesce($a.agent_extension, '') <> '' then 'e:' || $a.agent_extension else '' end)";
+	}
+
+	function pci_report_agent_options_person($database, $domain_uuid) {
+		$rows = $database->select("select kx.k, count(*) n, mode() within group (order by kx.pn) pn, max(e.effective_caller_id_name) nm
+			from (select " . pci_agent_key_sql('c') . " k,
+					(select tp2.agent_person from v_pbx_ci_transcripts tp2 where tp2.call_uuid = c.uuid order by tp2.insert_date desc limit 1) pn
+				from v_pbx_ci_calls c where c.domain_uuid = :d1 and c.status = 'done' and c.duration_s >= 60 and not c.internal) kx
+			left join v_extensions e on e.domain_uuid = :d2 and ('e:' || e.extension) = kx.k
+			where kx.k <> '' group by kx.k", ['d1' => $domain_uuid, 'd2' => $domain_uuid], 'all');
+		$out = [];
+		foreach (is_array($rows) ? $rows : [] as $r) {
+			$k = (string)$r['k'];
+			if (strpos($k, 'e:') === 0) {
+				$ext = substr($k, 2); $nm = trim((string)($r['nm'] ?? ''));
+				$out[] = ['id' => $k, 'name' => $nm, 'label' => $nm !== '' ? $nm . ' (' . $ext . ')' : 'ext ' . $ext, 'n' => (int)$r['n']];
+			} else {
+				$nm = trim((string)($r['pn'] ?? '')); if ($nm === '') $nm = substr($k, 2);
+				$out[] = ['id' => $k, 'name' => $nm, 'label' => $nm . ' (no extension)', 'n' => (int)$r['n']];
+			}
+		}
+		usort($out, function ($a, $b) { $c = strcasecmp($a['name'] !== '' ? $a['name'] : $a['id'], $b['name'] !== '' ? $b['name'] : $b['id']); return $c !== 0 ? $c : strcmp($a['id'], $b['id']); });
+		return $out;
+	}
+
 	function pci_report_agent_options($database, $domain_uuid) {
 		$rows = $database->select("select a.ext, max(e.effective_caller_id_name) nm
 			from (
@@ -29,7 +68,8 @@
 	}
 
 	function pci_report_agent_state($database, $domain_uuid) {
-		$opts = pci_report_agent_options($database, $domain_uuid);
+		$person_mode = pci_report_person_mode($database, $domain_uuid);
+		$opts = $person_mode ? pci_report_agent_options_person($database, $domain_uuid) : pci_report_agent_options($database, $domain_uuid);
 		$ids = [];
 		$labels = [];
 		foreach ($opts as $o) { $ids[] = (string)$o['id']; $labels[(string)$o['id']] = $o['label']; }
@@ -62,7 +102,7 @@
 				$sel = [];
 				foreach ($parts as $p) {
 					if (!is_string($p) && !is_numeric($p)) continue;
-					$p = preg_replace('/[^0-9A-Za-z_*#+-]/', '', trim((string)$p));
+					$p = preg_replace('/[^0-9A-Za-z_*#+:-]/', '', trim((string)$p));
 					if ($p !== '' && isset($allowed[$p]) && !in_array($p, $sel, true)) $sel[] = $p;
 				}
 				$selected = $sel;
@@ -72,7 +112,7 @@
 
 		$param = '';
 		if ($filter) $param = count($selected) === 0 ? 'none' : implode(',', $selected);
-		return ['options' => $opts, 'ids' => $ids, 'selected' => $selected, 'labels' => $labels, 'filter' => $filter, 'param' => $param];
+		return ['mode' => $person_mode ? 'person' : 'extension', 'options' => $opts, 'ids' => $ids, 'selected' => $selected, 'labels' => $labels, 'filter' => $filter, 'param' => $param];
 	}
 
 	function pci_report_agent_summary($state) {
@@ -119,6 +159,7 @@
 	function pci_report_agent_sql_filter($state, &$params, $column, $prefix = 'ag') {
 		if (empty($state['filter'])) return '';
 		if (empty($state['selected'])) return ' and 1 = 0';
+		if (($state['mode'] ?? '') === 'person') $column = pci_agent_key_sql('c');   // group by identified person; the call alias is always c on the report pages
 		$ph = [];
 		foreach ($state['selected'] as $i => $id) {
 			$k = $prefix . $i;

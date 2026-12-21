@@ -81,7 +81,8 @@
 	$score_filtered = ($grade !== '' || $cat !== '' || $topic !== '' || $resf !== '' || $sentf !== '');
 
 	// one row per scored call in range, with insights / sentiment / tone; every card reads from it so every filter applies everywhere
-	$base = "select s.uuid score_uuid, s.call_uuid, s.call_start, coalesce(s.agent_extension, '') a, s.total_score, s.reviewed_at, c.internal, c.duration_s,
+	$a_expr = $agent_state['mode'] === 'person' ? pci_agent_key_sql('c') : "coalesce(s.agent_extension, '')";
+	$base = "select s.uuid score_uuid, s.call_uuid, s.call_start, $a_expr a, s.total_score, s.reviewed_at, c.internal, c.duration_s,
 			$grade_sql g,
 			i.resolved, i.topic, q.customer_overall, t.nontalk_pct, t.nontalk_s, t.interruptions_count, t.talk_agent_s, t.talk_customer_s
 		from v_pbx_ci_scores s join v_pbx_ci_calls c on c.uuid = s.call_uuid
@@ -95,7 +96,7 @@
 	$names = [];
 	$nm = $database->select("select extension, effective_caller_id_name nm from v_extensions where domain_uuid = :d", ['d' => $domain_uuid], 'all');
 	if (is_array($nm)) foreach ($nm as $r) $names[(string)$r['extension']] = trim((string)$r['nm']);
-	$alabel = function ($ext) use ($names) { $ext = (string)$ext; if ($ext === '') return '(unknown)'; return ($names[$ext] ?? '') !== '' ? $names[$ext] . ' (' . $ext . ')' : 'ext ' . $ext; };
+	$alabel = function ($ext) use ($names, $agent_state) { $ext = (string)$ext; if ($ext === '') return '(unknown)'; if ($agent_state['mode'] === 'person') return $agent_state['labels'][$ext] ?? (strpos($ext, 'e:') === 0 ? 'ext ' . substr($ext, 2) : $ext);  return ($names[$ext] ?? '') !== '' ? $names[$ext] . ' (' . $ext . ')' : 'ext ' . $ext; };
 	$pct = function ($v, $d = 0) { return $v === null ? 'n/a' : svg_n($v, $d) . '%'; };
 
 	//drill-down URLs: every filter lives in the URL; $over replaces/removes (value '') filters; the topic page resets unless given
