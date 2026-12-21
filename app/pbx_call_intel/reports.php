@@ -190,7 +190,7 @@
 	foreach ($all("select a, sum(talk_agent_s) ta, sum(talk_customer_s) tc, sum(nontalk_s) nt from b where talk_agent_s is not null and talk_customer_s is not null group by a") as $r) $tt[(string)$r['a']] = $r;
 	foreach ($agent_ids as $a) {
 		if (!isset($tt[$a])) continue; $r = $tt[$a];
-		$trows[] = ['label' => $alabel($a), 'href' => $a !== '' ? $url(['agents' => $a]) : '', 'segs' => [
+		$trows[] = ['label' => $alabel($a), 'href' => $url(['agents' => $a !== '' ? $a : 'unknown']), 'segs' => [
 			['value' => $r['ta'], 'color' => ci_role_color('agent'), 'name' => 'Agent talk', 'unit' => svg_n($r['ta'] / 60, 0) . ' min', 'tc' => '#fff'],
 			['value' => $r['tc'], 'color' => ci_role_color('customer'), 'name' => 'Customer talk', 'unit' => svg_n($r['tc'] / 60, 0) . ' min', 'tc' => '#16191f'],
 			['value' => $r['nt'], 'color' => '#cfeef3', 'name' => 'Non-talk', 'unit' => svg_n((float)$r['nt'] / 60, 0) . ' min', 'tc' => '#16191f']]];
@@ -224,7 +224,7 @@
 	}
 	$heat = []; $htit = []; $hrefs = []; $hbold = [];
 	foreach ($agent_ids as $ri => $a) {
-		$hrefs[$ri] = $a !== '' ? $url(['agents' => $a]) : '';
+		$hrefs[$ri] = $url(['agents' => $a !== '' ? $a : 'unknown']);
 		foreach ($ikeys as $ci => $kk) {
 			$c = $cells[$a][$kk] ?? null;
 			$heat[$ri][$ci] = ($c && (int)$c['app'] > 0) ? (float)$c['av'] : null;
@@ -349,7 +349,7 @@
 <div class="ci-tablewrap"><table class="ci-table" id="agent-table"><thead><tr><th>Rank</th><th>Agent</th><th class="ci-num">Calls (n)</th><th class="ci-num">Raw avg</th><th class="ci-num">Shrunk score</th><th>Grade</th><th class="ci-num">A-B share</th><th class="ci-num">F share</th><th>Customer sentiment</th><th class="ci-num">Resolved</th></tr></thead><tbody>
 <?php $rank = 0; foreach ($agents as $a) { $ranked = (int)$a['n'] >= $MIN_CALLS; if ($ranked) $rank++; ?>
 <tr><td><?php echo $ranked ? pci_h($rank) : '<span class="ci-muted" title="needs at least ' . (int)$MIN_CALLS . ' scored calls">&ndash;</span>'; ?></td>
-	<td><?php if ((string)$a['a'] !== '') { ?><a class="ci-agent-link" href="<?php echo pci_h($url(['agents' => $a['a']])); ?>" title="Filter by this agent"><?php echo pci_h($alabel($a['a'])); ?></a><?php } else { echo pci_h($alabel($a['a'])); } ?></td><td class="ci-num"><?php echo pci_h($a['n']); ?></td>
+	<td><a class="ci-agent-link" href="<?php echo pci_h($url(['agents' => (string)$a['a'] !== '' ? $a['a'] : 'unknown'])); ?>" title="Filter by this agent"><?php echo pci_h($alabel($a['a'])); ?></a></td><td class="ci-num"><?php echo pci_h($a['n']); ?></td>
 	<td class="ci-num"><?php echo pci_h(svg_n($a['av'], 1)); ?></td><td class="ci-num"><b><?php echo pci_h(svg_n($a['shrunk'], 1)); ?></b></td>
 	<td><?php echo pci_grade_badge(svg_grade_for($a['shrunk'])); ?></td>
 	<td class="ci-num"><?php echo pci_h($pct($a['ab'])); ?></td><td class="ci-num"><?php echo pci_h($pct($a['f'])); ?></td>

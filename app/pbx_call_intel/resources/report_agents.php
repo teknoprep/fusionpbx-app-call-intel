@@ -21,9 +21,11 @@
 			. " where cq.domain_uuid = $a.domain_uuid and cq.status = 'done' and cq.duration_s >= 60 and not cq.internal"
 			. " and cq.person_uuid = (select p.uuid from v_pbx_ci_people p where p.domain_uuid = $a.domain_uuid"
 			. " and lower(btrim(p.name)) = lower(btrim(tp.agent_person)) and p.merged_into is null limit 1))";
-		return "coalesce((select case when tp.agent_person is not null and btrim(tp.agent_person) <> '' and coalesce(tp.agent_person_confidence, 0) >= 0.7"
+		return "coalesce((select case when tp.agent_person is not null and btrim(tp.agent_person) <> ''"
+			. " and (coalesce(tp.agent_person_source, '') = 'manual'"
+			. " or (coalesce(tp.agent_person_confidence, 0) >= 0.7"
 			. " and coalesce(tp.agent_person_source, '') in ('ai_spoken', 'ai_context', 'ai_extension')"
-			. " and $count >= " . PCI_MIN_AGENT_CALLS
+			. " and $count >= " . PCI_MIN_AGENT_CALLS . "))"
 			. " then (case when coalesce(tp.agent_person_extension, '') <> '' then 'e:' || tp.agent_person_extension"
 			. " else 'p:' || regexp_replace(lower(btrim(tp.agent_person)), '[^a-z0-9]+', '_', 'g') end) end"
 			. " from v_pbx_ci_transcripts tp where tp.call_uuid = $a.uuid order by tp.insert_date desc limit 1),"
@@ -49,6 +51,8 @@
 			}
 		}
 		usort($out, function ($a, $b) { $c = strcasecmp($a['name'] !== '' ? $a['name'] : $a['id'], $b['name'] !== '' ? $b['name'] : $b['id']); return $c !== 0 ? $c : strcmp($a['id'], $b['id']); });
+		$un = $database->select("select count(*) from v_pbx_ci_calls c where c.domain_uuid = :d and c.status = 'done' and c.duration_s >= 60 and not c.internal and " . pci_agent_key_sql('c') . " = ''", ['d' => $domain_uuid], 'column');
+		if ((int)$un > 0) $out[] = ['id' => 'unknown', 'name' => '(unknown)', 'label' => '(unknown)', 'n' => (int)$un];
 		return $out;
 	}
 
@@ -73,6 +77,8 @@
 			$c = strcasecmp($a['name'] !== '' ? $a['name'] : $a['id'], $b['name'] !== '' ? $b['name'] : $b['id']);
 			return $c !== 0 ? $c : strcmp($a['id'], $b['id']);
 		});
+		$un = $database->select("select count(*) from v_pbx_ci_calls c where c.domain_uuid = :d and c.status = 'done' and c.duration_s >= 60 and not c.internal and coalesce(c.agent_extension, '') = ''", ['d' => $domain_uuid], 'column');
+		if ((int)$un > 0) $out[] = ['id' => 'unknown', 'name' => '(unknown)', 'label' => '(unknown)'];
 		return $out;
 	}
 
@@ -170,11 +176,16 @@
 		if (empty($state['selected'])) return ' and 1 = 0';
 		if (($state['mode'] ?? '') === 'person') $column = pci_agent_key_sql('c');   // group by identified person; the call alias is always c on the report pages
 		$ph = [];
+		$unknown = false;
 		foreach ($state['selected'] as $i => $id) {
+			if ($id === 'unknown') { $unknown = true; continue; }
 			$k = $prefix . $i;
 			$ph[] = ':' . $k;
 			$params[$k] = $id;
 		}
+		$empty = "coalesce(" . $column . ", '') = ''";
+		if (!$ph) return ' and ' . $empty;
+		if ($unknown) return ' and (' . $column . ' in (' . implode(', ', $ph) . ') or ' . $empty . ')';
 		return ' and ' . $column . ' in (' . implode(', ', $ph) . ')';
 	}
 ?>

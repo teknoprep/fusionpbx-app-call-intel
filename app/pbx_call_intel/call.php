@@ -95,6 +95,35 @@
 				pci_audit($database, $domain_uuid, 'call_agent_change', 'v_pbx_ci_calls:' . $id, ['call' => $id, 'old' => $call['agent_extension'], 'new' => $er['extension'], 'by' => $by]);
 				message::add('Agent changed to ' . $label . ' (' . $er['extension'] . '): reports and scores updated');
 			}
+		} elseif ($mark === 'assign_agent') {
+			$by = $_SESSION['username'] ?? 'unknown';
+			$ltr = $database->select("select uuid, agent_person from v_pbx_ci_transcripts where call_uuid = :c and domain_uuid = :d order by insert_date desc limit 1", ['c' => $id, 'd' => $domain_uuid], 'row');
+			$pu = is_string($_POST['person_uuid'] ?? '') ? trim($_POST['person_uuid']) : '';
+			if (empty($ltr['uuid'])) { message::add('No transcript for this call', 'negative'); }
+			elseif ($pu === '') {
+				$database->execute("update v_pbx_ci_transcripts set agent_person = null, agent_person_source = 'manual_clear', agent_person_confidence = null, agent_person_evidence = '[]', agent_person_extension = null, update_date = now() where uuid = :u",
+					['u' => $ltr['uuid']]);
+				$database->execute("update v_pbx_ci_calls set person_uuid = null, person_confidence = null, person_source = 'manual', update_date = now() where uuid = :c and domain_uuid = :d", ['c' => $id, 'd' => $domain_uuid]);
+				pci_audit($database, $domain_uuid, 'call_agent_person_clear', 'v_pbx_ci_calls:' . $id, ['call' => $id, 'old' => $ltr['agent_person'] ?? null, 'by' => $by]);
+				message::add('Agent assignment cleared');
+			} else {
+				$pr = pci_is_uuid($pu) ? $database->select("select uuid, name from v_pbx_ci_people where uuid = :u and domain_uuid = :d and merged_into is null limit 1", ['u' => $pu, 'd' => $domain_uuid], 'row') : [];
+				if (empty($pr['uuid'])) { message::add('Person not found in this domain', 'negative'); }
+				else {
+					$pext = $database->select("select extension from v_pbx_ci_extension_people where domain_uuid = :d and person_uuid = :u and source = 'manual' order by extension limit 1", ['d' => $domain_uuid, 'u' => $pr['uuid']], 'column');
+					$pext = trim((string)$pext);
+					if ($pext === '') {
+						$pext = $database->select("select extension from v_extensions where domain_uuid = :d and lower(btrim(effective_caller_id_name)) = lower(btrim(:n)) order by extension limit 1", ['d' => $domain_uuid, 'n' => $pr['name']], 'column');
+						$pext = trim((string)$pext);
+					}
+					$database->execute("update v_pbx_ci_transcripts set agent_person = :n, agent_person_source = 'manual', agent_person_confidence = 1.0, agent_person_evidence = '[]', agent_person_extension = :e, update_date = now() where uuid = :u",
+						['n' => $pr['name'], 'e' => $pext !== '' ? $pext : null, 'u' => $ltr['uuid']]);
+					$database->execute("update v_pbx_ci_calls set person_uuid = :p, person_source = 'manual', person_confidence = 1.0, update_date = now() where uuid = :c and domain_uuid = :d",
+						['p' => $pr['uuid'], 'c' => $id, 'd' => $domain_uuid]);
+					pci_audit($database, $domain_uuid, 'call_agent_person_assign', 'v_pbx_ci_calls:' . $id, ['call' => $id, 'old' => $ltr['agent_person'] ?? null, 'new' => $pr['name'], 'extension' => $pext, 'by' => $by]);
+					message::add('Assigned to ' . $pr['name']);
+				}
+			}
 		}
 		header('Location: call.php?id=' . urlencode($id)); exit;
 	}
@@ -296,7 +325,7 @@
 	if (!$is_internal && ($ap_on || $ap_name !== '')) {
 		$ap_ev = json_decode((string)($tr['agent_person_evidence'] ?? ''), true);
 		$ap_title = is_array($ap_ev) ? implode(' | ', array_map('strval', $ap_ev)) : (string)($tr['agent_person_evidence'] ?? '');
-		$ap_txt = ($ap_name !== '' ? $ap_name : 'unknown') . ($ap_conf !== null ? ' (AI ' . round($ap_conf * 100) . '%)' : '');
+		$ap_txt = ($ap_name !== '' ? $ap_name : 'unknown') . ($ap_src === 'manual' ? ' (assigned)' : ($ap_conf !== null ? ' (AI ' . round($ap_conf * 100) . '%)' : ''));
 		$ap_ext = trim((string)($tr['agent_person_extension'] ?? ''));
 		if ($ap_name !== '' && $ap_ext !== '') $ap_txt .= ' - own extension ' . $ap_ext;
 		$ap_row = pci_kv('Identified agent', '<span title="' . pci_h($ap_title) . '">' . pci_h($ap_txt) . '</span>');
@@ -392,6 +421,17 @@
 			}
 			$meta .= '</select><input type="submit" class="ci-btn ci-btn-sm" value="Change agent" onclick="return confirm(\'Change the agent on this call? Reports and scores will show the new agent; score values are not changed.\');"></form>';
 		}
+	}
+	if (permission_exists('pbx_call_intel_review') && isset($token) && !$is_internal && !empty($tr)) {
+		$ppl = $database->select("select uuid, name from v_pbx_ci_people where domain_uuid = :d and merged_into is null order by lower(name), name", ['d' => $domain_uuid], 'all');
+		$cur_ap = strtolower(trim((string)($tr['agent_person'] ?? '')));
+		$meta .= '<form method="post" action="call.php?id=' . pci_h(urlencode($id)) . '" class="ci-agentform"><input type="hidden" name="' . pci_h($token['name']) . '" value="' . pci_h($token['hash']) . '">'
+			. '<input type="hidden" name="mark" value="assign_agent"><label for="ci-agent-person" class="ci-muted ci-small">Assign AI agent</label><select class="ci-select" id="ci-agent-person" name="person_uuid"><option value="">Unassigned (unknown)</option>';
+		foreach (is_array($ppl) ? $ppl : [] as $pp) {
+			$pn = trim((string)$pp['name']);
+			$meta .= '<option value="' . pci_h($pp['uuid']) . '"' . ($cur_ap !== '' && strtolower($pn) === $cur_ap ? ' selected' : '') . '>' . pci_h($pn) . '</option>';
+		}
+		$meta .= '</select><input type="submit" class="ci-btn ci-btn-sm" value="Assign agent" onclick="return confirm(\'Assign this call to the selected person? This changes AI attribution only and does not change FusionPBX extensions.\');"></form>';
 	}
 	$c1 = pci_card('Call Metadata', $meta, 'ci-c4', $mark_form);
 	// ---- notes (visible to everyone who can view; adding needs the review permission)

@@ -38,12 +38,12 @@
 	$sort = (isset($cols[$gs('sort')]) && $cols[$gs('sort')][1] !== null) ? $gs('sort') : 'ts';
 	$dir = $gs('dir') === 'asc' ? 'asc' : 'desc';
 
-	$sql = "select c.uuid, c.status, c.internal, c.start_stamp, c.duration_s, c.agent_extension, c.direction, s.total_score, s.grade, e.agent_name, tl.agent_label, tl.agent_label_source,
+	$sql = "select c.uuid, c.status, c.internal, c.start_stamp, c.duration_s, c.agent_extension, c.direction, s.total_score, s.grade, e.agent_name, tl.agent_label, tl.agent_label_source, tl.agent_person, tl.agent_person_source, tl.agent_person_confidence, tl.agent_person_extension,
 			i.summary, i.topic, i.resolved, q.customer_overall, q.trend,
 			(select string_agg(cc.name, '|' order by cc.name) from v_pbx_ci_call_categories cc where cc.call_uuid = c.uuid) cats
 		from v_pbx_ci_calls c
 		left join lateral (select effective_caller_id_name agent_name from v_extensions where domain_uuid = c.domain_uuid and extension = c.agent_extension limit 1) e on true
-		left join lateral (select agent_label, agent_label_source from v_pbx_ci_transcripts where call_uuid = c.uuid order by insert_date desc limit 1) tl on true
+		left join lateral (select agent_label, agent_label_source, agent_person, agent_person_source, agent_person_confidence, agent_person_extension from v_pbx_ci_transcripts where call_uuid = c.uuid order by insert_date desc limit 1) tl on true
 		left join lateral (select total_score, grade from v_pbx_ci_scores where call_uuid = c.uuid order by insert_date desc limit 1) s on true
 		left join v_pbx_ci_insights i on i.call_uuid = c.uuid
 		left join v_pbx_ci_sentiment_q q on q.call_uuid = c.uuid
@@ -149,6 +149,10 @@
 	$who = trim((string)$r['agent_name']) !== '' ? $r['agent_name'] . $suffix : ($ext !== '' ? $ext : 'Agent');
 	if (in_array((string)($r['agent_label_source'] ?? ''), ['spoken_known', 'neutral'], true) && trim((string)$r['agent_label']) !== '') $who = $r['agent_label'] . $suffix;
 	elseif (trim((string)($r['agent_label'] ?? '')) !== '' && trim((string)$r['agent_name']) === '' && trim((string)$r['agent_label']) !== 'Agent') $who = $r['agent_label'] . $suffix;
+	$apn = trim((string)($r['agent_person'] ?? '')); $aps = (string)($r['agent_person_source'] ?? '');
+	if ($apn !== '' && ($aps === 'manual' || (strpos($aps, 'ai_unknown') !== 0 && $aps !== 'ai_error' && ($r['agent_person_confidence'] ?? '') !== '' && (float)$r['agent_person_confidence'] >= 0.7))) {
+		$who = $apn . (trim((string)($r['agent_person_extension'] ?? '')) !== '' ? ' (' . trim((string)$r['agent_person_extension']) . ')' : '');
+	}
 	$internal = ($r['internal'] === true || $r['internal'] === 't');
 	$link = 'call.php?id=' . urlencode($r['uuid']);
 	$sum = trim((string)$r['summary']); ?>

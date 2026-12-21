@@ -113,9 +113,10 @@
 
 /* forms */
 .ci-filters{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px 14px;align-items:end}
+.ci-filters .ci-input,.ci-filters .ci-select,.ci-filters .ci-msel-sum{height:32px}
 .ci-filters .ci-f-wide{grid-column:span 2}
 .ci-filters .ci-actions{grid-column:span 2;flex-wrap:nowrap}
-.ci-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ci-field{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0}
 .ci-field>span,.ci-label{font-size:12px;font-weight:700;color:var(--ci-muted)}
 .ci-input,.ci-select,.ci-textarea{width:100%;min-height:32px;padding:4px 10px;border:1px solid #8d99a8;border-radius:6px;background:#fff;color:var(--ci-text);font:inherit;font-size:14px}
 .ci-textarea{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.45;padding:10px 12px;max-width:100%}
