@@ -4,12 +4,14 @@ extension name is only a hint. Generic labels (office, reception, ring group ...
 here never breaks scoring: it is logged and stored as source 'ai_error'.
 Stored in v_pbx_ci_transcripts: agent_person, agent_person_source ('ai_spoken'|'ai_context'|'ai_extension'|'ai_unknown'|'ai_error'),
 agent_person_confidence, agent_person_evidence (JSON list of quotes).
-CLI:  agent_person.py [--only uuid,uuid] [--domain uuid] [--limit N] [--limit-usd 1]   (OPENROUTER_API_KEY in the env)"""
+CLI:  agent_person.py [--only uuid,uuid] [--domain uuid] [--limit N] [--limit-usd 1]   (OPENROUTER_API_KEY in the env)
+      agent_person.py --backfill-spoken --domain uuid   (no AI: fill from the spoken self-intro, existing people only)"""
 import argparse, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import q, one, record_usage, norm_text, log
 from providers import openrouter
 import agent_label
+import identity
 
 WINDOW_S = 120.0
 MAX_CHARS = 6000
@@ -106,6 +108,56 @@ def link_extension(conn, call, tr_uuid, person, conf):
     return ext
 
 
+def _match_person(people, spoken):
+    """Existing person for a spoken name: exact name/alias first, else a unique first-name match. -> name or None."""
+    sn = norm_text(spoken)
+    if not sn:
+        return None
+    for p in people:
+        if norm_text(p["name"]) == sn or sn in [norm_text(x) for x in identity._aliases(p.get("aliases"))]:
+            return p["name"]
+    if len(sn.split()) == 1:
+        hits = [p["name"] for p in people if (norm_text(p["name"]).split() or [""])[0] == sn]
+        if len(set(hits)) == 1:
+            return hits[0]
+    return None
+
+
+def backfill_spoken(conn, domain_uuid):
+    """No AI. Latest transcript without any agent person: take the agent's self-introduced name and map it to an existing person.
+    Also aligns v_pbx_ci_calls.person_uuid with an existing person from confident transcript agent_person rows."""
+    n = {"checked": 0, "filled": 0, "linked": 0, "skipped": 0, "aligned": 0}
+    people = q(conn, "select name, aliases from v_pbx_ci_people where domain_uuid=%s and merged_into is null", (domain_uuid,))
+    rows = q(conn, "select c.*, t.uuid tu, t.agent_spoken_name tsn, "
+                   "(select s.display_name from v_pbx_ci_call_speakers s where s.call_uuid=c.uuid and s.side='agent' and s.name_source='self_intro' "
+                   "and coalesce(btrim(s.display_name),'')<>'' order by s.confidence desc nulls last limit 1) sn "
+                   "from v_pbx_ci_calls c join lateral (select * from v_pbx_ci_transcripts x where x.call_uuid=c.uuid order by x.insert_date desc limit 1) t on true "
+                   "where c.domain_uuid=%s and coalesce(btrim(t.agent_person),'')='' and coalesce(btrim(t.agent_person_source),'')='' "
+                   "order by c.start_stamp desc", (domain_uuid,))
+    for r in rows:
+        n["checked"] += 1
+        person = _match_person(people, r.get("sn") or r.get("tsn") or "")
+        if not person:
+            n["skipped"] += 1; continue
+        _store(conn, r["tu"], person, "ai_spoken", 0.8, [])
+        n["filled"] += 1
+        try:
+            n["linked"] += 1 if link_extension(conn, r, r["tu"], person, 0.8) else 0
+        except Exception as e:       # noqa
+            log.warning("agent_person backfill link failed call=%s: %s", str(r.get("uuid"))[:8], type(e).__name__)
+    for r in q(conn, "select c.uuid cu, p.uuid pu, t.agent_person_source src, t.agent_person_confidence cf "
+                     "from v_pbx_ci_calls c join lateral (select * from v_pbx_ci_transcripts x where x.call_uuid=c.uuid order by x.insert_date desc limit 1) t on true "
+                     "join v_pbx_ci_people p on p.domain_uuid=c.domain_uuid and lower(btrim(p.name))=lower(btrim(t.agent_person)) and p.merged_into is null "
+                     "where c.domain_uuid=%s and c.status='done' and c.duration_s>=60 and not c.internal and coalesce(c.person_source,'')<>'manual' "
+                     "and t.agent_person is not null and btrim(t.agent_person)<>'' and coalesce(t.agent_person_confidence,0)>=0.7 "
+                     "and coalesce(t.agent_person_source,'') in ('ai_spoken','ai_context','ai_extension') "
+                     "and (c.person_uuid is distinct from p.uuid or c.person_source is distinct from t.agent_person_source)", (domain_uuid,)):
+        q(conn, "update v_pbx_ci_calls set person_uuid=%s, person_source=%s, person_confidence=%s where uuid=%s",
+          (r["pu"], r["src"], r["cf"], r["cu"]))
+        n["aligned"] += 1
+    return n
+
+
 def identify(conn, call, tr, settings, key, chat_fn=openrouter.chat):
     """-> result dict, or None when the setting is off / nothing to read. Never raises for AI or parse failures."""
     if not settings.get("agent_person_ai") or settings.get("agent_person_ai") in ("f", "false", "False"):
@@ -155,7 +207,12 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--limit-usd", type=float, default=1.0)
     ap.add_argument("--rematch", action="store_true", help="no AI: link already-identified people to extensions")
+    ap.add_argument("--backfill-spoken", action="store_true", help="no AI: fill empty agent_person from the spoken self-intro (needs --domain)")
     a = ap.parse_args()
+    if a.backfill_spoken:
+        if not a.domain:
+            sys.exit("--backfill-spoken needs --domain")
+        print(json.dumps(backfill_spoken(common.connect(), a.domain))); return
     if a.rematch:
         import common
         conn = common.connect(); n = {"checked": 0, "linked": 0, "filled_call_extension": 0}

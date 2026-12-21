@@ -127,7 +127,7 @@
 	$cn = trim((string)($cdr['caller_id_name'] ?? ''));
 	if (($cdr['direction'] ?? '') === 'inbound' && $cn !== '' && preg_match('/[A-Za-z]{2}/', $cn) && !preg_match('/^[\d\s()+\-.]+$/', $cn)) $cust_name = $cn;
 	if (trim((string)$agent_name) === '') $agent_name = $database->select("select description from v_extensions where domain_uuid = :d and extension = :e limit 1", ['d' => $domain_uuid, 'e' => $call['agent_extension']], 'column');
-	$ext = trim((string)$call['agent_extension']); $ext_suffix = $ext !== '' ? ' (' . $ext . ')' : '';
+	$ext = trim((string)$call['agent_extension']); $ext_suffix = $ext !== '' ? ' (' . $ext . ')' : ''; $agent_ext_suffix = $ext_suffix;
 	$agent_disp = trim((string)$agent_name) !== '' ? trim($agent_name) : ($ext !== '' ? 'Agent ' . $ext : 'Agent');
 	$is_internal = ($call['internal'] === true || $call['internal'] === 't');
 	// stored per-call agent label (worker/agent_label.py): the greeting name wins over a wrong extension guess; 'extension' keeps the old "Name (ext)" display
@@ -208,7 +208,7 @@
 		$turns[$n]['w'][] = ['i' => $wi, 's' => $ws, 't' => (string)($w['w'] ?? '')];
 		$turns[$n]['e'] = max($turns[$n]['e'], $we); $turns[$n]['len'] += strlen((string)($w['w'] ?? '')) + 1;
 	}
-	$who = function ($key, $spk) use ($agent_disp, $agent_name, $cust_name, $is_internal, $has_r, $call, $al_plain, $al_use, $ext_suffix, $spk_rows) {
+	$who = function ($key, $spk) use ($agent_disp, $agent_name, $cust_name, $is_internal, $has_r, $call, $al_plain, $al_use, &$agent_ext_suffix, $spk_rows) {
 		$role_key = $key;
 		if (strpos($key, '|') !== false) { $parts = explode('|', $key, 2); $role_key = $parts[1]; }
 		if ($spk_rows && isset($spk_rows[(string)$spk])) {
@@ -220,7 +220,7 @@
 		}
 		$key = $role_key;
 		if ($key === 'agent' && $al_plain) return [$agent_disp, 'agent'];
-		if ($key === 'agent') return [($is_internal || ($has_r && trim((string)$agent_name) !== '')) ? $agent_disp . $ext_suffix : $agent_disp, 'agent'];
+		if ($key === 'agent') return [($is_internal || ($has_r && trim((string)$agent_name) !== '')) ? $agent_disp . $agent_ext_suffix : $agent_disp, 'agent'];
 		if ($key === 'customer') return [$is_internal ? 'Other party (staff)' : $cust_name, 'customer'];
 		if ($key === 'ivr') return ['IVR', 'ivr'];
 		return ['Speaker ' . ((int)$spk + 1), 'other'];
@@ -287,7 +287,9 @@
 	$ap_conf = ($tr['agent_person_confidence'] ?? '') !== '' && !empty($tr) ? (float)$tr['agent_person_confidence'] : null;
 	$ap_on = ($ci_settings['agent_person_ai'] ?? false) === true || ($ci_settings['agent_person_ai'] ?? '') === 't';
 	if (!$is_internal && $ap_name !== '' && strpos($ap_src, 'ai_unknown') !== 0 && $ap_src !== 'ai_error' && $ap_conf !== null && $ap_conf >= 0.7) {
-		$agent_label = $ap_name . $ext_suffix;
+		$ap_sfx_ext = trim((string)($tr['agent_person_extension'] ?? ''));   // the person's own extension only, never the call's
+		$agent_ext_suffix = $ap_sfx_ext !== '' ? ' (' . $ap_sfx_ext . ')' : '';
+		$agent_label = $ap_name . $agent_ext_suffix;
 		$agent_disp = $ap_name;
 	}
 	$ap_row = '';

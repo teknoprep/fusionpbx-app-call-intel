@@ -11,10 +11,19 @@
 		return $v === true || $v === 't' || $v === '1' || $v === 1;
 	}
 
-	/** SQL scalar expression: the agent key of call alias $a (needs $a.uuid and $a.agent_extension). No user input inside. */
+	// An AI-identified person only becomes their own report row with at least this many qualifying calls in the domain.
+	const PCI_MIN_AGENT_CALLS = 5;
+
+	/** SQL scalar expression: the agent key of call alias $a (needs $a.uuid, $a.domain_uuid and $a.agent_extension). No user input inside.
+	 *  A confident person with fewer than PCI_MIN_AGENT_CALLS qualifying calls attributed to their person record (done, >=60s, not internal, whole domain, any date) falls back to the extension key. */
 	function pci_agent_key_sql($a = 'c') {
+		$count = "(select count(*) from v_pbx_ci_calls cq"
+			. " where cq.domain_uuid = $a.domain_uuid and cq.status = 'done' and cq.duration_s >= 60 and not cq.internal"
+			. " and cq.person_uuid = (select p.uuid from v_pbx_ci_people p where p.domain_uuid = $a.domain_uuid"
+			. " and lower(btrim(p.name)) = lower(btrim(tp.agent_person)) and p.merged_into is null limit 1))";
 		return "coalesce((select case when tp.agent_person is not null and btrim(tp.agent_person) <> '' and coalesce(tp.agent_person_confidence, 0) >= 0.7"
 			. " and coalesce(tp.agent_person_source, '') in ('ai_spoken', 'ai_context', 'ai_extension')"
+			. " and $count >= " . PCI_MIN_AGENT_CALLS
 			. " then (case when coalesce(tp.agent_person_extension, '') <> '' then 'e:' || tp.agent_person_extension"
 			. " else 'p:' || regexp_replace(lower(btrim(tp.agent_person)), '[^a-z0-9]+', '_', 'g') end) end"
 			. " from v_pbx_ci_transcripts tp where tp.call_uuid = $a.uuid order by tp.insert_date desc limit 1),"
