@@ -449,6 +449,18 @@ def agent_name_for(conn, call):
     return ("%s (extension %s)" % (n, call.get("agent_extension"))) if n else None
 
 
+
+
+def bad_score_calls(conn, limit=5):
+    """Done calls whose stored scorecard is empty/placeholder and has had fewer than 3 re-score attempts since then."""
+    return q(conn, """select c.* from v_pbx_ci_calls c join v_pbx_ci_scores s on s.call_uuid=c.uuid
+      where c.status='done' and not c.internal and c.duration_s >= 60
+        and (coalesce(jsonb_array_length(s.result->'answers'),0)=0
+             or coalesce(s.result->>'summary','') in ('','placeholder','summary','none','n/a'))
+        and (select count(*) from v_pbx_ci_usage u where u.call_uuid=c.uuid and u.kind='score' and u.insert_date > s.insert_date) < 3
+      order by c.start_stamp desc limit %s""", (limit,))
+
+
 def process(conn, call, settings, key, chat_fn=openrouter.chat, rescore=False):
     tr = one(conn, "select * from v_pbx_ci_transcripts where call_uuid=%s order by insert_date desc limit 1", (call["uuid"],))
     qn = one(conn, "select uuid, definition from v_pbx_ci_questionnaires where domain_uuid=%s and enabled order by insert_date limit 1", (call["domain_uuid"],))

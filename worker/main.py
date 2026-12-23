@@ -86,13 +86,47 @@ def process_pending(conn, only=None):
     return out
 
 
+
+
+def retry_score_errors(conn):
+    """Score failures (no scorecard was stored) are retried after 5 minutes, up to 5 attempts per call."""
+    rows = q(conn, "select c.uuid from v_pbx_ci_calls c where c.status='error' and coalesce(c.error,'') like %s "
+                   "and c.update_date < now() - interval '5 minutes' "
+                   "and (select count(*) from v_pbx_ci_usage u where u.call_uuid=c.uuid and u.kind='score') < 5 limit 10", ("%score failed%",))
+    for r in rows:
+        q(conn, "update v_pbx_ci_calls set status='transcribed', error=null, update_date=now() where uuid=%s and status='error'", (r["uuid"],))
+    return len(rows)
+
+
+def repair_bad_scores(conn):
+    """Re-score done calls whose stored scorecard is empty/placeholder (never leaves bad score data behind)."""
+    out = []
+    for call in score.bad_score_calls(conn, 2):
+        s = settings_for(conn, call["domain_uuid"])
+        key = common.api_key(s)
+        if not s or not s["enabled"] or not key or common.cap_reached(conn, s):
+            continue
+        tag = str(call["xml_cdr_uuid"])[:8]
+        try:
+            r = score.process(conn, call, s, key, rescore=True)
+            out.append((tag, "repaired", r))
+        except Exception as e:                # noqa  - old bad row stays; retried next cycle until the attempt cap
+            log.warning("bad score repair failed %s: %s", tag, type(e).__name__)
+    return out
+
+
 def cycle(conn, only=None):
     heartbeat(conn)
     classify.skip_short(conn)                 # 60 s floor, always
     for s in q(conn, "select * from v_pbx_ci_settings where enabled"):
         classify.reclassify(conn, s)          # extensions + internal_numbers (manual overrides are kept)
+    retry_score_errors(conn)
     q_ = discover.discover(conn, only=only)
     done = process_pending(conn, only=only)
+    try:
+        done += repair_bad_scores(conn)       # empty/placeholder scorecards from an earlier failed reply
+    except Exception as e:                    # noqa
+        log.warning("bad score repair failed: %s", type(e).__name__)
     try:
         data_mining.process_pending(conn, 10)  # data mining answers for done calls that miss one
     except Exception as e:                    # noqa
