@@ -278,6 +278,72 @@ def _own_extension(conn, call, root, person_name, variant_ext):
         return None
 
 
+def _name_known(conn, domain_uuid, name):
+    """True when a spoken agent name matches a known person/alias or a staff extension name (full name or first name)."""
+    n = " ".join(str(name or "").split()).strip()
+    if not n:
+        return False
+    low = n.lower()
+    first = low.split()[0]
+    for r in q(conn, "select name, aliases from v_pbx_ci_people where domain_uuid=%s and merged_into is null", (domain_uuid,)):
+        pn = " ".join(str(r["name"] or "").split()).lower()
+        if pn == low or pn.split()[0] == first:
+            return True
+        for a in identity._aliases(r.get("aliases")):
+            if " ".join(str(a).split()).lower() == low:
+                return True
+    for r in q(conn, "select effective_caller_id_name n from v_extensions where domain_uuid=%s", (domain_uuid,)):
+        en = " ".join(str(r["n"] or "").split()).lower()
+        if en and (en == low or en.split()[0] == first):
+            return True
+    return False
+
+
+def _extension_person_root(conn, c, pmap, root):
+    """The extension's caller-id person root when it is the same person as the voice candidate root, else None."""
+    import agent_label
+    en = " ".join(str(agent_label.ext_name(conn, c) or "").split())
+    if not en:
+        return None
+    rows = q(conn, "select uuid, name from v_pbx_ci_people where domain_uuid=%s and merged_into is null", (c["domain_uuid"],))
+    for r in rows:
+        if str(r["name"] or "").strip().lower() == en.lower():
+            if identity.root_of(pmap, r["uuid"]) == root:
+                return root
+    return None
+
+
+def _apply_extension_person(conn, c, root, sim, variant_ext, old_name):
+    """Unknown spoken name + known extension person + voice candidate same person: attribute the call to that person.
+    Keeps the agent channel / roles; source ai_extension (0.8); never overrides manual or an existing voice match."""
+    tr = one(conn, "select * from v_pbx_ci_transcripts where call_uuid=%s order by insert_date desc limit 1", (c["uuid"],))
+    if not tr or c.get("person_source") == "manual" or tr.get("agent_person_source") in ("manual", "voice_match"):
+        return False
+    person = one(conn, "select uuid, name from v_pbx_ci_people where uuid=%s", (root,))
+    if not person or not person.get("name"):
+        return False
+    pname = str(person["name"]).strip()
+    if not pname or pname.lower() == str(old_name or "").strip().lower():
+        return False
+    ext = _own_extension(conn, c, root, pname, variant_ext)
+    ev = "extension %s is %s; voice profile best candidate %.2f; spoken name \"%s\" is not a known person" % (
+        c.get("agent_extension") or "?", pname, sim, str(old_name or "").strip())
+    q(conn, "update v_pbx_ci_transcripts set agent_person=%s, agent_person_source='ai_extension', agent_person_confidence=0.8, "
+            "agent_person_evidence=cast(%s as jsonb), agent_person_extension=%s, update_date=now() where uuid=%s",
+      (pname, json.dumps([ev]), ext, tr["uuid"]))
+    old_low = str(old_name or "").strip().lower()
+    if old_low:
+        q(conn, "update v_pbx_ci_call_speakers set display_name=%s, name_source='extension', confidence=0.8, evidence=%s, "
+                "update_date=now() where call_uuid=%s and lower(btrim(coalesce(display_name,''))) = %s and display_name <> %s",
+          (pname, ev, c["uuid"], old_low, pname))
+    q(conn, "update v_pbx_ci_calls set person_uuid=%s, person_source='ai_extension', person_confidence=0.8, update_date=now() where uuid=%s",
+      (root, c["uuid"]))
+    audit(conn, c["domain_uuid"], "voice_extension_fallback", c["uuid"],
+          {"person": pname, "person_uuid": root, "similarity": sim, "from_person": old_name,
+           "extension": c.get("agent_extension"), "variant_extension": variant_ext}, actor="pbx-ci-worker")
+    return True
+
+
 def apply_match(conn, c, root, sim, channel, variant_ext):
     """A voice-profile match is authoritative for the agent person: update the call, the transcript, the speaker roster
     and (when the matched voice lies on the other channel) the call's agent channel and word/speaker roles. Never touches v_extensions.
@@ -399,6 +465,16 @@ def check(conn, call_uuid, force=False):
             apply_match(conn, c, best[1], sim, best[4], best[3])
         except Exception as e:              # noqa
             log.warning("voice match update failed call=%s: %s", str(call_uuid)[:8], type(e).__name__)
+    elif sim >= 0.5:
+        # Unknown transcribed name on a known extension whose voice candidate is the same person (e.g. a name the ASR misheard).
+        try:
+            tr = one(conn, "select agent_person, agent_person_source from v_pbx_ci_transcripts where call_uuid=%s order by insert_date desc limit 1", (call_uuid,))
+            old_name = str((tr or {}).get("agent_person") or "").strip()
+            if old_name and tr.get("agent_person_source") not in ("manual", "voice_match", "ai_extension") \
+                    and not _name_known(conn, d, old_name) and _extension_person_root(conn, c, pmap, best[1]):
+                _apply_extension_person(conn, c, best[1], sim, best[3], old_name)
+        except Exception as e:              # noqa
+            log.warning("voice extension fallback failed call=%s: %s", str(call_uuid)[:8], type(e).__name__)
     return sim, matched
 
 
