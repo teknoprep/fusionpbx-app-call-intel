@@ -150,7 +150,7 @@ def backfill_spoken(conn, domain_uuid):
                      "join v_pbx_ci_people p on p.domain_uuid=c.domain_uuid and lower(btrim(p.name))=lower(btrim(t.agent_person)) and p.merged_into is null "
                      "where c.domain_uuid=%s and c.status='done' and c.duration_s>=60 and not c.internal and coalesce(c.person_source,'')<>'manual' "
                      "and t.agent_person is not null and btrim(t.agent_person)<>'' and coalesce(t.agent_person_confidence,0)>=0.7 "
-                     "and coalesce(t.agent_person_source,'') in ('ai_spoken','ai_context','ai_extension') "
+                     "and coalesce(t.agent_person_source,'') in ('ai_spoken','ai_context','ai_extension','voice_match') "
                      "and (c.person_uuid is distinct from p.uuid or c.person_source is distinct from t.agent_person_source)", (domain_uuid,)):
         q(conn, "update v_pbx_ci_calls set person_uuid=%s, person_source=%s, person_confidence=%s where uuid=%s",
           (r["pu"], r["src"], r["cf"], r["cu"]))

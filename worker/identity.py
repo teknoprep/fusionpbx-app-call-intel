@@ -9,8 +9,8 @@ from common import q, one, new_uuid, audit, log, norm_text
 import agent_label
 
 SPOKEN_EXT = True            # extension label + the agent says that same first name -> 'spoken_known' 0.75 (set False to disable)
-STRONG = ("ai_spoken", "ai_context", "spoken_known", "manual")
-RANK = {"manual": 9, "ai_spoken": 3, "ai_context": 3, "spoken_known": 2, "extension_name": 1}
+STRONG = ("ai_spoken", "ai_context", "voice_match", "spoken_known", "manual")
+RANK = {"manual": 9, "voice_match": 8, "ai_spoken": 3, "ai_context": 3, "spoken_known": 2, "extension_name": 1}
 
 
 def _ok_name(name):
@@ -104,7 +104,7 @@ def _ext_person(conn, domain_uuid, ext, pmap):
 def _evidence(conn, call, tr, strong_only=False):
     """-> (name or person_uuid marker, source, confidence, evidence list) or None."""
     if tr:
-        if tr.get("agent_person_source") in ("ai_spoken", "ai_context") and _ok_name(tr.get("agent_person")) \
+        if tr.get("agent_person_source") in ("ai_spoken", "ai_context", "voice_match") and _ok_name(tr.get("agent_person")) \
                 and float(tr.get("agent_person_confidence") or 0) >= 0.5:
             ev = tr.get("agent_person_evidence") or []
             return ("name", tr["agent_person"]), tr["agent_person_source"], float(tr["agent_person_confidence"]), ev if isinstance(ev, list) else [ev]
@@ -135,7 +135,7 @@ def _upsert_obs(conn, call, person, source, conf, ev, count):
     q(conn, "insert into v_pbx_ci_extension_people (uuid, domain_uuid, extension, person_uuid, source, confidence, calls, evidence, first_seen, last_seen) "
             "values (%s,%s,%s,%s,%s,%s,%s,cast(%s as jsonb),%s,%s) on conflict (domain_uuid, extension, person_uuid) do update set "
             "calls = v_pbx_ci_extension_people.calls + %s, "
-            "source = case when %s > (case v_pbx_ci_extension_people.source when 'manual' then 9 when 'ai_spoken' then 3 when 'ai_context' then 3 "
+            "source = case when %s > (case v_pbx_ci_extension_people.source when 'manual' then 9 when 'voice_match' then 8 when 'ai_spoken' then 3 when 'ai_context' then 3 "
             "when 'spoken_known' then 2 else 1 end) then excluded.source else v_pbx_ci_extension_people.source end, "
             "confidence = greatest(coalesce(v_pbx_ci_extension_people.confidence,0), coalesce(excluded.confidence,0)), "
             "evidence = case when jsonb_array_length(v_pbx_ci_extension_people.evidence) < 5 and excluded.evidence <> '[]'::jsonb "

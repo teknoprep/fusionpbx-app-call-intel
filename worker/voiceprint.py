@@ -1,13 +1,15 @@
-"""Local agent voice profiles (no cloud). Agent side per recording: consensus at enrolment, closest side at check time. MFCC + deltas -> mean/std over voiced frames -> L2-normalised 52-dim vector.
+"""Local agent voice profiles (no cloud), identity-based: one person owns voice variants (per extension and/or combined '*'); extensions are only
+observations. The legacy per-extension table v_pbx_ci_voice_profiles is no longer used (left untouched). MFCC + deltas -> mean/std over voiced frames -> L2-normalised 52-dim vector.
 The original recording is only ever opened read-only by ffmpeg. Stored as float32 little-endian bytes."""
-import argparse, logging, os, subprocess, sys
+import argparse, json, logging, os, subprocess, sys
 import numpy as np
 try:
     from scipy.fft import dct
 except ImportError:
     from scipy.fftpack import dct
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import q, one, new_uuid, audit, log, channel_default
+from common import q, one, new_uuid, audit, log, channel_default, norm_text
+import identity, agent_label
 
 SR, FRAME, HOP, NFFT, NMEL, NCEP = 16000, 400, 160, 512, 26, 13   # 25 ms / 10 ms
 ENROLL_MAX = 10
@@ -18,6 +20,9 @@ DIMS = 4 * NCEP
 # background and scaling per dimension is what makes the cosine discriminate. Without the file: plain L2.
 BG_PATH = os.environ.get("PCI_VOICE_BG", os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_background.npz"))
 _BG = {}
+MERGE_SUGGEST_SIM = float(os.environ.get("PCI_VOICE_MERGE_SIM", "0.85"))
+AUTO_MERGE_SIM = float(os.environ.get("PCI_VOICE_AUTO_MERGE_SIM", "0.93"))
+SCAN_MAX = 60
 
 
 def background():
@@ -116,7 +121,7 @@ def _stereo_ok(c):
 
 
 def consensus(pairs):
-    """The agent's channel is not the same side in every recording (observed in real recordings), and the other side is a different
+    """The agent's channel is not the same side in every recording (observed on pbx3), and the other side is a different
     customer each time. Pick the voice that recurs across calls: the candidate with the best summed best-channel
     similarity to the other calls is the seed; each call then contributes the channel closest to the seed."""
     if len(pairs) < 2:
@@ -127,86 +132,273 @@ def consensus(pairs):
     seed = pairs[i][k]
     return [max(p, key=lambda v: float(v @ seed)) for p in pairs]
 
+def _settings(conn, domain_uuid):
+    return one(conn, "select * from v_pbx_ci_settings where domain_uuid=%s", (domain_uuid,)) or {}
 
-def enroll(conn, domain_uuid, ext, actor="pbx-ci-worker"):
-    s = one(conn, "select voice_min_samples from v_pbx_ci_settings where domain_uuid=%s", (domain_uuid,))
-    need = int((s or {}).get("voice_min_samples") or 3)
-    ch = agent_channel(conn, domain_uuid)
-    calls = q(conn, "select uuid, source_path from v_pbx_ci_calls where domain_uuid=%s and agent_extension=%s and status='done' "
-                    "and coalesce(internal_override, internal, false)=false and duration_s>=%s and agent_source='record_name' "
-                    "and source_channels=2 and source_path is not null order by start_stamp desc limit 40", (domain_uuid, ext, ENROLL_MIN_S))
-    pairs = []                                  # per call: [vector ch0, vector ch1]
+
+def _need(conn, domain_uuid):
+    return int(_settings(conn, domain_uuid).get("voice_min_samples") or 3)
+
+
+def _tr_channel(conn, call_uuid):
+    """Agent channel (0/1) of the call's latest transcript, or None when unknown."""
+    r = one(conn, "select agent_channel from v_pbx_ci_transcripts where call_uuid=%s order by insert_date desc limit 1", (call_uuid,))
+    v = (r or {}).get("agent_channel")
+    return int(v) if v in (0, 1) else None
+
+
+def _norm(v):
+    v = np.asarray(v, dtype=np.float64)
+    return (v / (np.linalg.norm(v) or 1.0)).astype(np.float32)
+
+
+def _upsert_variant(conn, d, person, ext, emb, samples, status, detail):
+    """Never overwrites a ready variant with a non-ready one."""
+    q(conn, "insert into v_pbx_ci_voice_variants (uuid, domain_uuid, person_uuid, extension, embedding, samples, status, detail) "
+            "values (%s,%s,%s,%s,%s,%s,%s,%s) on conflict (domain_uuid, person_uuid, extension) do update set "
+            "embedding=excluded.embedding, samples=excluded.samples, status=excluded.status, detail=excluded.detail, update_date=now() "
+            "where excluded.status='ready' or v_pbx_ci_voice_variants.status<>'ready'",
+      (new_uuid(), d, person, ext, emb, samples, status, detail))
+
+
+def enroll_person(conn, domain_uuid, person_uuid, actor="pbx-ci-worker"):
+    """Build voice variants for a person (all merged-in identities included) from STRONG-identified stereo recordings. -> (status, samples)."""
+    need = _need(conn, domain_uuid)
+    pmap = identity.root_map(conn, domain_uuid)
+    root = identity.root_of(pmap, person_uuid)
+    group = identity.group_uuids(pmap, root)
+    calls = q(conn, "select c.uuid, c.source_path, c.agent_extension, "
+                    "(select t.agent_channel from v_pbx_ci_transcripts t where t.call_uuid=c.uuid order by t.insert_date desc limit 1) tch "
+                    "from v_pbx_ci_calls c where c.domain_uuid=%s and c.status='done' and c.person_uuid = any(%s::uuid[]) "
+                    "and c.person_source in ('ai_spoken','ai_context','spoken_known','manual') and coalesce(c.internal_override, c.internal, false)=false "
+                    "and c.duration_s>=%s and c.source_channels=2 and c.agent_source in ('record_name','extension_uuid') and c.source_path is not null "
+                    "order by c.start_stamp desc limit %s", (domain_uuid, group, ENROLL_MIN_S, SCAN_MAX))
+    known, unknown = [], []                     # known: (ext, vec); unknown: (ext, [v0, v1])
     for c in calls:
-        if len(pairs) >= ENROLL_MAX:
+        if len(known) + len(unknown) >= ENROLL_MAX:
             break
         if not _stereo_ok(c):
             continue
+        ext = c["agent_extension"] or "?"
         try:
-            p = [voiceprint(load_channel(c["source_path"], k)) for k in (0, 1)]
+            if c["tch"] in (0, 1):
+                v = voiceprint(load_channel(c["source_path"], int(c["tch"])))
+                if v is not None:
+                    known.append((ext, v))
+            else:
+                p = [voiceprint(load_channel(c["source_path"], k)) for k in (0, 1)]
+                if p[0] is not None and p[1] is not None:
+                    unknown.append((ext, p))
         except Exception as e:                  # noqa
             log.warning("voiceprint failed for %s: %s", str(c["uuid"])[:8], type(e).__name__)
-            continue
-        if p[0] is not None and p[1] is not None:
-            pairs.append(p)
-    vecs = consensus(pairs)
-    ex = one(conn, "select extension_uuid from v_extensions where domain_uuid=%s and extension=%s limit 1", (domain_uuid, ext))
-    euuid = ex["extension_uuid"] if ex else None
-    if len(vecs) < need:
-        status, emb, detail = "insufficient", None, "%d usable calls, need %d" % (len(vecs), need)
+    usable = list(known)
+    if unknown:
+        if known:
+            seed = _norm(np.mean([v for _, v in known], axis=0))
+            usable += [(e, max(p, key=lambda v: float(v @ seed))) for e, p in unknown]
+        elif len(unknown) >= 2:
+            usable += list(zip([e for e, _ in unknown], consensus([p for _, p in unknown])))
+    total = len(usable)
+    by = {}
+    for e, v in usable:
+        by.setdefault(e, []).append(v)
+    built = 0
+    for e, vs in by.items():
+        if e != "?" and len(vs) >= need:
+            _upsert_variant(conn, domain_uuid, root, e, to_bytes(_norm(np.mean(vs, axis=0))), len(vs), "ready", None)
+            built += 1
+    if total >= need:
+        _upsert_variant(conn, domain_uuid, root, "*", to_bytes(_norm(np.mean([v for _, v in usable], axis=0))), total, "ready", None)
+        status = "ready"
     else:
-        m = np.mean(vecs, axis=0)
-        emb, status, detail = to_bytes(m / (np.linalg.norm(m) or 1.0)), "ready", None
-    ex = one(conn, "select uuid from v_pbx_ci_voice_profiles where domain_uuid=%s and extension=%s", (domain_uuid, ext))
-    if ex:
-        q(conn, "update v_pbx_ci_voice_profiles set extension_uuid=%s, embedding=%s, samples=%s, status=%s, detail=%s, update_date=now() where uuid=%s",
-          (euuid, emb, len(vecs), status, detail, ex["uuid"]))
-    else:
-        q(conn, "insert into v_pbx_ci_voice_profiles (uuid, domain_uuid, extension_uuid, extension, embedding, samples, confirmed, status, detail, insert_date, update_date) "
-                "values (%s,%s,%s,%s,%s,%s,false,%s,%s,now(),now())",
-          (new_uuid(), domain_uuid, euuid, ext, emb, len(vecs), status, detail))
-    audit(conn, domain_uuid, "voice_profile_build", ext, {"samples": len(vecs), "status": status}, actor=actor)
-    return status, len(vecs)
+        detail = "%d usable calls, need %d" % (total, need)
+        _upsert_variant(conn, domain_uuid, root, "*", None, total, "insufficient", detail)
+        status = "ready" if built else "insufficient"
+    # nothing may stay 'requested' (also on merged-in identities)
+    q(conn, "update v_pbx_ci_voice_variants set status='insufficient', detail=%s, samples=%s, update_date=now() "
+            "where domain_uuid=%s and person_uuid = any(%s::uuid[]) and status='requested'",
+      ("%d usable calls, need %d" % (total, need), total, domain_uuid, group))
+    audit(conn, domain_uuid, "voice_profile_build", root, {"samples": total, "status": status, "extension_variants": built}, actor=actor)
+    return status, total
 
 
 def process_requests(conn):
-    """Profiles the settings page marked 'requested' (www-data cannot run ffmpeg on the originals)."""
+    """Profiles requested in the web UI (www-data cannot run ffmpeg on the originals): people flagged + variants left 'requested'."""
     out = []
-    for r in q(conn, "select domain_uuid, extension from v_pbx_ci_voice_profiles where status='requested'"):
-        try:
-            out.append((r["extension"],) + enroll(conn, r["domain_uuid"], r["extension"]))
-        except Exception as e:                  # noqa
-            log.warning("voice enroll %s failed: %s", r["extension"], type(e).__name__)
-            q(conn, "update v_pbx_ci_voice_profiles set status='error', detail=%s, update_date=now() where domain_uuid=%s and extension=%s",
-              (type(e).__name__, r["domain_uuid"], r["extension"]))
+    for s in q(conn, "select domain_uuid from v_pbx_ci_settings where enabled"):
+        d = s["domain_uuid"]
+        todo = {}
+        for r in q(conn, "select uuid from v_pbx_ci_people where domain_uuid=%s and profile_requested_at is not null", (d,)):
+            todo[str(r["uuid"])] = True
+        for r in q(conn, "select distinct person_uuid from v_pbx_ci_voice_variants where domain_uuid=%s and status='requested'", (d,)):
+            todo[str(r["person_uuid"])] = True
+        for p in todo:
+            try:
+                out.append((p,) + enroll_person(conn, d, p))
+            except Exception as e:              # noqa
+                log.warning("voice enroll %s failed: %s", p[:8], type(e).__name__)
+                q(conn, "update v_pbx_ci_voice_variants set status='error', detail=%s, update_date=now() where domain_uuid=%s and person_uuid=%s and status='requested'",
+                  (type(e).__name__, d, p))
+            q(conn, "update v_pbx_ci_people set profile_requested_at=null where uuid=%s and domain_uuid=%s", (p, d))
     return out
 
 
+def enroll_all(conn, domain_uuid=None):
+    """Build/refresh profiles for every active person that has at least one strongly attributed call. -> [(name, status, samples)]."""
+    out = []
+    for s in q(conn, "select domain_uuid from v_pbx_ci_settings where enabled"):
+        d = s["domain_uuid"]
+        if domain_uuid and str(d) != str(domain_uuid):
+            continue
+        pmap = identity.root_map(conn, d)
+        roots = {identity.root_of(pmap, r["person_uuid"]) for r in q(
+            conn, "select distinct person_uuid from v_pbx_ci_calls where domain_uuid=%s and person_uuid is not null and status='done' "
+                  "and person_source in ('ai_spoken','ai_context','spoken_known','manual')", (d,))}
+        for root in sorted(roots):
+            nm = (one(conn, "select name from v_pbx_ci_people where uuid=%s", (root,)) or {}).get("name")
+            try:
+                out.append((nm,) + enroll_person(conn, d, root, actor="cli"))
+            except Exception as e:              # noqa
+                log.warning("enroll %s failed: %s", nm, type(e).__name__)
+                out.append((nm, "error", 0))
+    return out
+
+
+def _own_extension(conn, call, root, person_name, variant_ext):
+    """The person's own extension (manual link first, then matching extension name); never the call's own extension."""
+    r = one(conn, "select extension from v_pbx_ci_extension_people where domain_uuid=%s and person_uuid=%s and source='manual' "
+                  "order by update_date desc limit 1", (call["domain_uuid"], root))
+    if r and (r.get("extension") or "").strip():
+        return str(r["extension"]).strip()
+    if variant_ext and variant_ext != "*":
+        return variant_ext
+    try:
+        return agent_label.person_extension(conn, call, person_name)
+    except Exception:                       # noqa
+        return None
+
+
+def apply_match(conn, c, root, sim, channel, variant_ext):
+    """A voice-profile match is authoritative for the agent person: update the call, the transcript, the speaker roster
+    and (when the matched voice lies on the other channel) the call's agent channel and word/speaker roles. Never touches v_extensions.
+    Respects a manual attribution. Returns True when anything changed."""
+    d = c["domain_uuid"]
+    tr = one(conn, "select * from v_pbx_ci_transcripts where call_uuid=%s order by insert_date desc limit 1", (c["uuid"],))
+    if not tr:
+        return False
+    person = one(conn, "select uuid, name from v_pbx_ci_people where uuid=%s", (root,))
+    if not person or not person.get("name"):
+        return False
+    pname = str(person["name"]).strip()
+    if c.get("person_source") == "manual":
+        return False
+    old_name = str(tr.get("agent_person") or "").strip()
+    old_spoken = str(tr.get("agent_spoken_name") or "").strip()
+    old_call_name = ""
+    if c.get("person_uuid"):
+        op = one(conn, "select name from v_pbx_ci_people where uuid=%s", (c["person_uuid"],))
+        old_call_name = str((op or {}).get("name") or "").strip()
+    changed = False
+    ext = _own_extension(conn, c, root, pname, variant_ext)
+    # Correct the per-call agent channel when the matched voice is on the other side, so roles/sides agree with the identity.
+    if channel in (0, 1) and int(tr.get("agent_channel") if tr.get("agent_channel") is not None else -1) != channel \
+            and tr.get("agent_channel_source") != "manual":
+        try:
+            words = tr.get("words") or []
+            if isinstance(words, str):
+                words = json.loads(words)
+            if isinstance(words, list) and words:
+                for w in words:
+                    if not isinstance(w, dict) or w.get("r") == "ivr":
+                        continue
+                    wc = w.get("c")
+                    if wc in (0, 1):
+                        w["r"] = "agent" if wc == channel else "customer"
+                cnt = {}
+                for w in words:
+                    if isinstance(w, dict) and w.get("spk") is not None and w.get("r") in ("agent", "customer", "ivr"):
+                        cnt.setdefault(str(w["spk"]), {}).setdefault(w["r"], 0)
+                        cnt[str(w["spk"])][w["r"]] += 1
+                smap = {k: max(v.items(), key=lambda kv: kv[1])[0] for k, v in cnt.items()}
+                q(conn, "update v_pbx_ci_transcripts set words=cast(%s as jsonb), speaker_map=cast(%s as jsonb), agent_channel=%s, "
+                        "agent_channel_source='voice_match', speaker_map_note=%s, update_date=now() where uuid=%s",
+                  (json.dumps(words), json.dumps(smap), channel, "roles per word from voice match channel", tr["uuid"]))
+                for k, side in smap.items():
+                    q(conn, "update v_pbx_ci_call_speakers set side=%s, update_date=now() where call_uuid=%s and speaker_key=%s",
+                      (side, c["uuid"], k))
+                changed = True
+        except Exception as e:              # noqa
+            log.warning("voice channel update failed call=%s: %s", str(c["uuid"])[:8], type(e).__name__)
+    ev = "voice profile match %.2f" % sim
+    q(conn, "update v_pbx_ci_transcripts set agent_person=%s, agent_person_source='voice_match', agent_person_confidence=%s, "
+            "agent_person_evidence=cast(%s as jsonb), agent_person_extension=%s, update_date=now() where uuid=%s",
+      (pname, sim, json.dumps([ev]), ext, tr["uuid"]))
+    names = {n.lower() for n in (old_name, old_spoken, old_call_name) if n}
+    for n in names:
+        rows = q(conn, "update v_pbx_ci_call_speakers set display_name=%s, name_source='voice_profile', confidence=%s, evidence=%s, "
+                       "update_date=now() where call_uuid=%s and lower(btrim(coalesce(display_name,''))) = %s and display_name <> %s returning speaker_key",
+                 (pname, sim, ev, c["uuid"], n, pname))
+        if rows:
+            changed = True
+    q(conn, "update v_pbx_ci_calls set person_uuid=%s, person_source='voice_match', person_confidence=%s, update_date=now() where uuid=%s",
+      (root, sim, c["uuid"]))
+    if old_name != pname or c.get("person_source") != "voice_match" or str(c.get("person_uuid")) != str(root):
+        changed = True
+    if changed:
+        try:
+            audit(conn, d, "voice_match_update", c["uuid"],
+                  {"person": pname, "person_uuid": root, "similarity": sim, "from_person": old_name, "channel": channel}, actor="pbx-ci-worker")
+        except Exception:                  # noqa
+            pass
+    return changed
+
+
 def check(conn, call_uuid, force=False):
-    """Similarity of a call's agent channel to the agent's profile; stored in v_pbx_ci_voice_checks. Returns (sim, matched) or None."""
-    c = one(conn, "select c.*, s.voice_match_threshold thr, s.agent_channel ach from v_pbx_ci_calls c join v_pbx_ci_settings s using(domain_uuid) where c.uuid=%s", (call_uuid,))
-    if not c or not c["agent_extension"] or int(c["source_channels"] or 0) != 2 or not _stereo_ok(c):
+    """Compare the call audio (both stereo sides, the transcript's agent channel first) with every ready person voice profile in the domain.
+    Stores the best candidate in v_pbx_ci_voice_checks. When the match passes the domain threshold the person attribution, transcript and
+    speaker roster are updated (voice_match). Returns (sim, matched) or None."""
+    c = one(conn, "select c.*, s.voice_match_threshold thr, s.agent_channel s_agent_channel from v_pbx_ci_calls c join v_pbx_ci_settings s using(domain_uuid) where c.uuid=%s", (call_uuid,))
+    if not c or int(c["source_channels"] or 0) != 2 or not _stereo_ok(c):
         return None
-    p = one(conn, "select embedding from v_pbx_ci_voice_profiles where domain_uuid=%s and extension=%s and status='ready' and embedding is not null",
-            (c["domain_uuid"], c["agent_extension"]))
-    if not p:
+    d = c["domain_uuid"]
+    pmap = identity.root_map(conn, d)
+    rows = q(conn, "select v.uuid, v.person_uuid, v.extension, v.embedding from v_pbx_ci_voice_variants v "
+                   "where v.domain_uuid=%s and v.status='ready' and v.embedding is not null", (d,))
+    vars_ = []
+    for r in rows:
+        root = identity.root_of(pmap, r["person_uuid"])
+        if root:
+            vars_.append((root, r["uuid"], r["extension"], r["embedding"]))
+    if not vars_:
         return None
-    prof = from_bytes(p["embedding"])
-    sims = []
-    for k in (0, 1):                            # agent side differs between recordings: take the side closest to the profile
-        v = embed_call(c["source_path"], k)
-        if v is not None:
-            sims.append(cosine(v, prof))
-    if not sims:
+    tch = _tr_channel(conn, call_uuid)
+    first = tch if tch in (0, 1) else channel_default(c.get("s_agent_channel"))
+    order = [first] + [k for k in (0, 1) if k != first]
+    thr = float(c["thr"] or 0.8)
+    best = None
+    for ch in order:
+        v = embed_call(c["source_path"], ch)
+        if v is None:
+            continue
+        for root, vu, vext, emb in vars_:
+            s = cosine(v, from_bytes(emb))
+            if best is None or s > best[0]:
+                best = (s, root, vu, vext, ch)
+        if best is not None and best[0] >= thr:
+            break                           # a clear match on the likely agent side is enough
+    if best is None:
         return None
-    sim = round(max(sims), 4)
-    matched = sim >= float(c["thr"] or 0.8)
-    ex = one(conn, "select uuid from v_pbx_ci_voice_checks where call_uuid=%s", (call_uuid,))
-    if ex:
-        q(conn, "update v_pbx_ci_voice_checks set similarity=%s, matched=%s, extension=%s, created_at=now() where uuid=%s",
-          (sim, matched, c["agent_extension"], ex["uuid"]))
-    else:
-        q(conn, "insert into v_pbx_ci_voice_checks (uuid, domain_uuid, call_uuid, extension, similarity, matched, created_at) values (%s,%s,%s,%s,%s,%s,now())",
-          (new_uuid(), c["domain_uuid"], call_uuid, c["agent_extension"], sim, matched))
+    sim = round(best[0], 4)
+    matched = sim >= thr
+    q(conn, "insert into v_pbx_ci_voice_checks (uuid, domain_uuid, call_uuid, extension, similarity, matched, person_uuid, variant_uuid) "
+            "values (%s,%s,%s,%s,%s,%s,%s,%s) on conflict (call_uuid) do update set similarity=excluded.similarity, matched=excluded.matched, "
+            "extension=excluded.extension, person_uuid=excluded.person_uuid, variant_uuid=excluded.variant_uuid, created_at=now()",
+      (new_uuid(), d, call_uuid, c["agent_extension"], sim, matched, best[1], best[2]))
+    if matched:
+        try:
+            apply_match(conn, c, best[1], sim, best[4], best[3])
+        except Exception as e:              # noqa
+            log.warning("voice match update failed call=%s: %s", str(call_uuid)[:8], type(e).__name__)
     return sim, matched
 
 
@@ -218,6 +410,63 @@ def after_done(conn, call_uuid):
             check(conn, call_uuid)
     except Exception as e:                      # noqa
         log.warning("voice check failed for %s: %s", str(call_uuid)[:8], type(e).__name__)
+
+
+def suggest_merges(conn, domain_uuid=None):
+    """Compare people by voice. Very similar voices with compatible names merge automatically (reversible); others are suggested.
+    Pairs a human dismissed or split are never suggested again. -> {'auto': n, 'suggested': n}"""
+    res = {"auto": 0, "suggested": 0}
+    need_default = 3
+    for s in q(conn, "select domain_uuid, voice_min_samples from v_pbx_ci_settings where enabled and voice_profiles_enabled"):
+        d = s["domain_uuid"]
+        if domain_uuid and str(d) != str(domain_uuid):
+            continue
+        need = int(s["voice_min_samples"] or need_default)
+        pmap = identity.root_map(conn, d)
+        people = {}
+        for r in q(conn, "select v.person_uuid, v.extension, v.samples, v.embedding from v_pbx_ci_voice_variants v "
+                         "where v.domain_uuid=%s and v.status='ready' and v.embedding is not null", (d,)):
+            root = identity.root_of(pmap, r["person_uuid"])
+            p = people.setdefault(root, {"embs": [], "samples": 0, "exts": set()})
+            p["embs"].append(from_bytes(r["embedding"]))
+            p["samples"] = max(p["samples"], int(r["samples"] or 0))
+            p["exts"].add(r["extension"])
+        info = {str(r["uuid"]): r for r in q(conn, "select uuid, name, confirmed, merged_into from v_pbx_ci_people where domain_uuid=%s", (d,))}
+        roots = sorted(r for r in people if r in info and not info[r]["merged_into"])
+        for i, a in enumerate(roots):
+            for b in roots[i + 1:]:
+                sim = max(cosine(x, y) for x in people[a]["embs"] for y in people[b]["embs"])
+                if sim < MERGE_SUGGEST_SIM:
+                    continue
+                ex = one(conn, "select state from v_pbx_ci_person_merges where domain_uuid=%s and ((from_person=%s and to_person=%s) or (from_person=%s and to_person=%s)) "
+                               "order by (state='dismissed' or state='split') desc limit 1", (d, a, b, b, a))
+                if ex and ex["state"] != "suggested":
+                    continue                    # dismissed / split / accepted / auto: never re-suggest
+                # the person with more evidence (confirmed, then more samples) is kept as the target
+                ka = (bool(info[a]["confirmed"]), people[a]["samples"], a)
+                kb = (bool(info[b]["confirmed"]), people[b]["samples"], b)
+                to, fr = (a, b) if ka >= kb else (b, a)
+                na, nb = info[fr]["name"], info[to]["name"]
+                compat = norm_text(na) == norm_text(nb) or \
+                    agent_label.match(agent_label._first(na), agent_label._first(nb)) == "exact" or \
+                    agent_label.match(agent_label._first(nb), agent_label._first(na)) == "exact"
+                evd = {"similarity": round(sim, 4), "names": [na, nb], "names_compatible": bool(compat),
+                       "samples_a": people[fr]["samples"], "samples_b": people[to]["samples"],
+                       "extensions": sorted(people[fr]["exts"] | people[to]["exts"])}
+                if sim >= AUTO_MERGE_SIM and compat and min(people[a]["samples"], people[b]["samples"]) >= need:
+                    identity.merge_person(conn, d, fr, to, "pbx-ci-worker", similarity=round(sim, 4), evidence=evd, state="auto")
+                    res["auto"] += 1
+                    continue
+                if ex:                          # existing 'suggested' row: refresh similarity/evidence (in whichever direction it exists)
+                    q(conn, "update v_pbx_ci_person_merges set similarity=%s, evidence=cast(%s as jsonb) where domain_uuid=%s and state='suggested' "
+                            "and ((from_person=%s and to_person=%s) or (from_person=%s and to_person=%s))",
+                      (round(sim, 4), json.dumps(evd), d, a, b, b, a))
+                else:
+                    q(conn, "insert into v_pbx_ci_person_merges (uuid, domain_uuid, from_person, to_person, similarity, evidence, state) "
+                            "values (%s,%s,%s,%s,%s,cast(%s as jsonb),'suggested') on conflict (domain_uuid, from_person, to_person) do nothing",
+                      (new_uuid(), d, fr, to, round(sim, 4), json.dumps(evd)))
+                    res["suggested"] += 1
+    return res
 
 
 def build_background(conn, per_ext=6):
@@ -246,37 +495,55 @@ def build_background(conn, per_ext=6):
     return len(vecs)
 
 
+def _find_person(conn, s):
+    s = str(s)
+    rows = q(conn, "select uuid from v_pbx_ci_people where merged_into is null and (uuid::text like %s or name_norm like %s)", (s + "%", "%" + norm_text(s) + "%"))
+    if len(rows) != 1:
+        raise SystemExit("person %r: %d matches" % (s, len(rows)))
+    return str(rows[0]["uuid"])
+
+
 def main():
-    ap = argparse.ArgumentParser(description="agent voice profiles")
+    ap = argparse.ArgumentParser(description="agent voice profiles (per person)")
     sp = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("enroll", "delete"):
-        sp.add_parser(n).add_argument("extension")
+    sp.add_parser("enroll-person").add_argument("person")
+    sp.add_parser("enroll-all")
     sp.add_parser("check").add_argument("call_uuid")
     sp.add_parser("check-all")
+    sp.add_parser("suggest")
     sp.add_parser("background")
+    m = sp.add_parser("merge"); m.add_argument("from_person"); m.add_argument("to_person")
+    sp.add_parser("split").add_argument("person")
+    sp.add_parser("show")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     import common
     conn = common.connect()
-    if a.cmd in ("enroll", "delete"):
-        rows = q(conn, "select domain_uuid from v_pbx_ci_settings where enabled")
-        d = rows[0]["domain_uuid"]
-        if a.cmd == "enroll":
-            print(a.extension, *enroll(conn, d, a.extension, actor="cli"))
-        else:
-            q(conn, "delete from v_pbx_ci_voice_profiles where domain_uuid=%s and extension=%s", (d, a.extension))
-            q(conn, "delete from v_pbx_ci_voice_checks where domain_uuid=%s and extension=%s", (d, a.extension))
-            audit(conn, d, "voice_profile_delete", a.extension, {}, actor="cli")
-            print("deleted", a.extension)
+    if a.cmd == "enroll-person":
+        p = _find_person(conn, a.person)
+        d = one(conn, "select domain_uuid from v_pbx_ci_people where uuid=%s", (p,))["domain_uuid"]
+        print(p[:8], *enroll_person(conn, d, p, actor="cli"))
+    elif a.cmd == "enroll-all":
+        res = enroll_all(conn)
+        for r in res:
+            print(*r)
+        print("people:", len(res), "ready:", sum(1 for r in res if r[1] == "ready"))
+    elif a.cmd == "suggest":
+        print(suggest_merges(conn))
     elif a.cmd == "background":
         print("background built from", build_background(conn), "calls ->", BG_PATH)
     elif a.cmd == "check":
         print(check(conn, a.call_uuid))
+    elif a.cmd == "merge":
+        sys.argv = ["identity.py", "merge", a.from_person, a.to_person]; identity.main()
+    elif a.cmd == "split":
+        sys.argv = ["identity.py", "split", a.person]; identity.main()
+    elif a.cmd == "show":
+        identity.show(conn)
     else:
-        for c in q(conn, "select c.uuid, c.agent_extension from v_pbx_ci_calls c where c.status='done' and c.source_channels=2 "
-                         "and exists (select 1 from v_pbx_ci_voice_profiles p where p.domain_uuid=c.domain_uuid and p.extension=c.agent_extension and p.status='ready') order by c.start_stamp desc"):
+        for c in q(conn, "select c.uuid from v_pbx_ci_calls c where c.status='done' and c.source_channels=2 and coalesce(c.internal,false)=false order by c.start_stamp desc"):
             try:
-                print(str(c["uuid"])[:8], c["agent_extension"], check(conn, c["uuid"]), flush=True)
+                print(str(c["uuid"])[:8], check(conn, c["uuid"]), flush=True)
             except Exception as e:              # noqa
                 print(str(c["uuid"])[:8], "error", type(e).__name__)
 

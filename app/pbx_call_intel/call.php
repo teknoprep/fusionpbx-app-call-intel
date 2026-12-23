@@ -120,6 +120,8 @@
 						['n' => $pr['name'], 'e' => $pext !== '' ? $pext : null, 'u' => $ltr['uuid']]);
 					$database->execute("update v_pbx_ci_calls set person_uuid = :p, person_source = 'manual', person_confidence = 1.0, update_date = now() where uuid = :c and domain_uuid = :d",
 						['p' => $pr['uuid'], 'c' => $id, 'd' => $domain_uuid]);
+					$oldnm = trim((string)($ltr['agent_person'] ?? ''));
+					if ($oldnm !== '' && strcasecmp($oldnm, (string)$pr['name']) !== 0) $database->execute("update v_pbx_ci_call_speakers set display_name = :n, name_source = 'assigned', confidence = 1.0, evidence = 'Assigned on call page', update_date = now() where call_uuid = :c and domain_uuid = :d and lower(btrim(coalesce(display_name, ''))) = lower(btrim(:o))", ['n' => $pr['name'], 'c' => $id, 'd' => $domain_uuid, 'o' => $oldnm]);
 					pci_audit($database, $domain_uuid, 'call_agent_person_assign', 'v_pbx_ci_calls:' . $id, ['call' => $id, 'old' => $ltr['agent_person'] ?? null, 'new' => $pr['name'], 'extension' => $pext, 'by' => $by]);
 					message::add('Assigned to ' . $pr['name']);
 				}
@@ -325,7 +327,7 @@
 	if (!$is_internal && ($ap_on || $ap_name !== '')) {
 		$ap_ev = json_decode((string)($tr['agent_person_evidence'] ?? ''), true);
 		$ap_title = is_array($ap_ev) ? implode(' | ', array_map('strval', $ap_ev)) : (string)($tr['agent_person_evidence'] ?? '');
-		$ap_txt = ($ap_name !== '' ? $ap_name : 'unknown') . ($ap_src === 'manual' ? ' (assigned)' : ($ap_conf !== null ? ' (AI ' . round($ap_conf * 100) . '%)' : ''));
+		$ap_txt = ($ap_name !== '' ? $ap_name : 'unknown') . ($ap_src === 'manual' ? ' (assigned)' : ($ap_src === 'voice_match' ? ' (voice profile ' . round($ap_conf * 100) . '%)' : ($ap_conf !== null ? ' (AI ' . round($ap_conf * 100) . '%)' : '')));
 		$ap_ext = trim((string)($tr['agent_person_extension'] ?? ''));
 		if ($ap_name !== '' && $ap_ext !== '') $ap_txt .= ' - own extension ' . $ap_ext;
 		$ap_row = pci_kv('Identified agent', '<span title="' . pci_h($ap_title) . '">' . pci_h($ap_txt) . '</span>');

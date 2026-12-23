@@ -24,7 +24,7 @@
 		return "coalesce((select case when tp.agent_person is not null and btrim(tp.agent_person) <> ''"
 			. " and (coalesce(tp.agent_person_source, '') = 'manual'"
 			. " or (coalesce(tp.agent_person_confidence, 0) >= 0.7"
-			. " and coalesce(tp.agent_person_source, '') in ('ai_spoken', 'ai_context', 'ai_extension')"
+			. " and coalesce(tp.agent_person_source, '') in ('ai_spoken', 'ai_context', 'ai_extension', 'voice_match')"
 			. " and $count >= " . PCI_MIN_AGENT_CALLS . "))"
 			. " then (case when coalesce(tp.agent_person_extension, '') <> '' then 'e:' || tp.agent_person_extension"
 			. " else 'p:' || regexp_replace(lower(btrim(tp.agent_person)), '[^a-z0-9]+', '_', 'g') end) end"
