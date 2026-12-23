@@ -98,6 +98,20 @@ class T(unittest.TestCase):
         res, flags, total, _ = score.score_call({}, self.TR, self.QN, "m", "k", self._chat(bad))
         self.assertIsNone(res)
 
+    def test_placeholder_or_empty_answers_rejected_and_retried(self):
+        ph = {"summary": "placeholder", "answers": []}
+        res, flags, total, _ = score.score_call({}, self.TR, self.QN, "m", "k", self._chat(ph))
+        self.assertIsNone(res); self.assertEqual([f["type"] for f in flags], ["invalid_response", "invalid_response"])
+        good = {"summary": "s", "answers": [{"id": "a", "applicable": True, "answer": 1, "evidence": ["Hello there"], "reason": "r"},
+                                           {"id": "b", "applicable": True, "answer": 5, "evidence": [], "reason": "r"}]}
+        calls = {"n": 0}
+        def chat(k, body):
+            calls["n"] += 1
+            c = ph if calls["n"] == 1 else good
+            return {"choices": [{"message": {"content": json.dumps(c)}}], "usage": {}}
+        res, flags, total, _ = score.score_call({}, self.TR, self.QN, "m", "k", chat)
+        self.assertIsNotNone(res); self.assertEqual([f["type"] for f in flags if f["type"] == "invalid_response"], ["invalid_response"])
+
     # ---- grading / sentiment ----
     STEREO_TR = {"words": [{"w": "hello", "s": 0.0, "e": 0.5, "spk": 0}, {"w": "hi", "s": 31.0, "e": 31.5, "spk": 1}],
                  "speaker_map": {}, "text": "hello hi"}

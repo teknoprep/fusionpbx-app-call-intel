@@ -377,6 +377,12 @@ def score_call(call, tr, questionnaire, model, key, chat_fn=openrouter.chat, ene
             raw = resp["choices"][0]["message"]["content"]
             result = json.loads(raw)
             jsonschema.validate(result, CORE_SCHEMA)
+            qs = (questionnaire or {}).get("questions") or []
+            if qs and not result.get("answers"):
+                raise jsonschema.ValidationError("empty answers")
+            sm = str(result.get("summary") or "").strip()
+            if not sm or sm.lower() in ("placeholder", "summary", "none", "n/a"):
+                raise jsonschema.ValidationError("placeholder summary")
             break
         except Exception as e:           # noqa
             flags.append({"type": "invalid_response", "attempt": attempt, "error": type(e).__name__})
@@ -460,10 +466,10 @@ def process(conn, call, settings, key, chat_fn=openrouter.chat, rescore=False):
     result, flags, total, usage = score_call(call, tr, qn["definition"], model, key, chat_fn, energy, channel_default(settings.get("agent_channel")),
                                              agent_name_for(conn, call), force=force, topics=topics)
     log.info("score tokens call=%s in=%s out=%s", str(call["uuid"])[:8], usage.get("prompt_tokens"), usage.get("completion_tokens"))
-    if result is None and rescore:         # a re-score must never replace a stored score with an empty one
+    if result is None:         # never store an empty scorecard (bad / placeholder model reply): retry on the next cycle or re-score
         record_usage(conn, call["domain_uuid"], call["uuid"], "score", model, "openrouter", usage.get("prompt_tokens"),
                      usage.get("completion_tokens"), None, usage.get("cost") or 0)
-        raise RuntimeError("rescore failed, old score kept: %s" % ",".join(f["type"] for f in flags))
+        raise RuntimeError(("rescore failed, old score kept: " if rescore else "score failed: ") + ",".join(f["type"] for f in flags))
     agent = (result or {}).pop("_agent", None) if result else None
     if agent:        # per-word roles + per-call agent channel into the transcript, before every analytic that uses them
         toneextras.save_call_roles(conn, tr["uuid"], tr["words"], energy, agent["channel"], agent["source"])
