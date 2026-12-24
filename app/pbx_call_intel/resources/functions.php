@@ -38,7 +38,7 @@ function pci_default_questionnaire() {
 		'name' => 'Default call quality',
 		'questions' => [
 			['id' => 'greeting', 'text' => 'Did the agent greet the customer and identify themselves and the company?', 'type' => 'yes_no', 'weight' => 1,
-				'guidance' => 'Yes if the agent greets the caller AND states their own name and the company name near the start of the live conversation. A greeting from an automated attendant or IVR does not count. No if the name or the company is missing.'],
+				'guidance' => 'Yes if the agent greets the caller AND states their own name and the company name near the start of the live conversation. A greeting from an automated attendant or IVR does not count. On a callback or return call to someone who already knows the agent (for example the agent says "It\'s Chris again" or the customer says "it\'s ... again"), stating the agent\'s own name is enough even when the company name is not repeated, because the customer already knows who they are speaking with. No if the name is missing, or the company is missing on a first-time call.'],
 			['id' => 'need', 'text' => 'Did the agent identify the customer need or reason for the call?', 'type' => 'yes_no', 'weight' => 2,
 				'guidance' => 'Yes if the agent asks about, or clearly restates, what the caller needs and the call then addresses that need. No if the agent never finds out why the customer called or works on the wrong problem.'],
 			['id' => 'understanding', 'text' => 'Did the agent show understanding of the issue and non-interruptive assistance?', 'type' => 'scale_1_5', 'weight' => 1.5,

@@ -355,7 +355,9 @@ def score_call(call, tr, questionnaire, model, key, chat_fn=openrouter.chat, ene
     heuristic, a short dedicated question (no questionnaire) arbitrates and, if the answer differs from the first one, the call is scored again."""
     words = tr["words"]; smap = tr.get("speaker_map") or {}
     chs = toneextras.word_channels(words, energy)
-    manual, msrc = (tr.get("agent_channel"), "manual") if tr.get("agent_channel_source") == "manual" and tr.get("agent_channel") in (0, 1) else (None, None)
+    # manual, voice-profile and extension-voice corrections are authoritative and are not re-asked on a re-score
+    fixed_src = tr.get("agent_channel_source")
+    manual, msrc = (tr.get("agent_channel"), fixed_src) if fixed_src in ("manual", "voice_match", "voice_extension") and tr.get("agent_channel") in (0, 1) else (None, None)
     if force:
         manual, msrc = int(force[0]), force[1]
     ask = chs is not None and manual is None
@@ -472,6 +474,14 @@ def process(conn, call, settings, key, chat_fn=openrouter.chat, rescore=False):
     # agent_channel setting: -1 = AI Analysis (the per-call detection decides); 0 / 1 = manual override of every call without its own manual channel
     mc = manual_channel(settings.get("agent_channel"))
     force = (mc, "settings") if mc is not None and tr.get("agent_channel_source") != "manual" else None
+    if force is None and settings.get("voice_profiles_enabled") and tr.get("agent_channel_source") not in ("manual", "voice_match", "voice_extension"):
+        try:        # the extension owner's voice profile can settle a channel the text-based arbiter gets wrong (e.g. same first name both sides)
+            import voiceprint
+            vc = voiceprint.extension_channel(conn, call)
+            if vc:
+                force = (vc[0], "voice_extension")
+        except Exception as e:                 # noqa
+            log.warning("voice channel check skipped call=%s: %s", str(call["uuid"])[:8], type(e).__name__)
     topic_rows = q(conn, "select trim(topic) t from v_pbx_ci_insights where domain_uuid=%s and topic is not null and trim(topic) <> '' "
                         "group by 1 order by count(*) desc, 1", (call["domain_uuid"],))
     topics = [r["t"] for r in topic_rows]

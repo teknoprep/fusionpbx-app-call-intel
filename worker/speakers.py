@@ -235,6 +235,44 @@ def _existing_names(conn, call):
                                "evidence": r["evidence"], "evidence_ts": r["evidence_ts"]} for r in rows}
 
 
+def normalize_extension_names(conn, call, stats, names):
+    """Make the agent speaker use the extension owner's full name when the transcript only gave the same first name,
+    and stop a customer-side speaker from carrying the agent's full name (a second person with the same first name)."""
+    try:
+        import identity, agent_label
+        d = call["domain_uuid"]; ext = (call.get("agent_extension") or "").strip()
+        if not ext or not names:
+            return names
+        pmap = identity.root_map(conn, d)
+        root = identity._ext_person(conn, d, ext, pmap)
+        pname = None
+        if root:
+            r = one(conn, "select name from v_pbx_ci_people where uuid=%s", (root,))
+            pname = (r or {}).get("name")
+        if not pname:
+            en = agent_label.ext_name(conn, call)
+            pname = en if agent_label.is_person(en) else None
+        if not pname:
+            return names
+        full = " ".join(str(pname).split()); first = full.split()[0].lower()
+        sides = {str(s["speaker_key"]): s.get("side") for s in stats}
+        out = {str(k): dict(v) for k, v in names.items()}
+        agent_key = None
+        for k, v in out.items():
+            if sides.get(k) == "agent" and agent_label._first(v.get("name")) == first:
+                agent_key = k; break
+        if agent_key:
+            out[agent_key]["name"] = full
+        for k, v in out.items():
+            if k == agent_key or sides.get(k) == "agent":
+                continue
+            if " ".join(str(v.get("name") or "").split()).lower() == full.lower():
+                v["name"] = full.split()[0]          # same first name, different person: first name only on the customer side
+        return out
+    except Exception:                            # noqa
+        return names
+
+
 def process_call(conn, call, settings, key, tr=None, chat_fn=openrouter.chat):
     """-> None (no transcript words), else {"speakers": n, "named": n, "cost": usd[, "failed": True, "error": ...]}. Never raises.
     The unnamed diarized speakers are saved first, so the roster exists even when the AI fails; names from an earlier run are kept then."""
@@ -263,6 +301,7 @@ def process_call(conn, call, settings, key, tr=None, chat_fn=openrouter.chat):
             log.warning("speakers AI failed call=%s: %s", str(call["uuid"])[:8], err)
             res.update(failed=True, error=err)
             return res
+        names = normalize_extension_names(conn, call, stats, names)
         save_speakers(conn, call, stats, names)
         res["named"] = len(names)
         return res

@@ -356,6 +356,11 @@ class T(unittest.TestCase):
         score.score_call({"duration_s": 20}, man, self.QN, "m", "k", chat(self.GOOD), en, 0)
         self.assertIn("[IVR] Thank you for calling", seen["body"]["messages"][1]["content"])
         self.assertNotIn("agent_channel", seen["body"]["response_format"]["json_schema"]["schema"]["required"])
+        for src in ("voice_match", "voice_extension"):                     # voice-derived channels are kept on a re-score
+            vm = dict(tr, agent_channel=1, agent_channel_source=src)
+            res, _, _, _ = score.score_call({"duration_s": 20}, vm, self.QN, "m", "k", chat(self.GOOD), en, 0)
+            self.assertEqual(res["_agent"], {"channel": 1, "source": src})
+            self.assertNotIn("agent_channel", seen["body"]["response_format"]["json_schema"]["schema"]["required"])
 
     def test_agent_channel_setting_modes(self):
         self.assertEqual([common.manual_channel(v) for v in (-1, "-1", None, 0, "1", 1, 2, "x")], [None, None, None, 0, 1, 1, None, None])

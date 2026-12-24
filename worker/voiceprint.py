@@ -419,6 +419,59 @@ def apply_match(conn, c, root, sim, channel, variant_ext):
     return changed
 
 
+def _extension_owner_root(conn, c, pmap):
+    """Root person of the call's own extension: established extension person first, then an exact caller-id name in the roster."""
+    ext = (c.get("agent_extension") or "").strip()
+    if not ext:
+        return None
+    try:
+        root = identity._ext_person(conn, c["domain_uuid"], ext, pmap)
+        if root:
+            return root
+    except Exception:                        # noqa
+        pass
+    try:
+        en = " ".join(str(agent_label.ext_name(conn, c) or "").split())
+        if en:
+            r = one(conn, "select uuid from v_pbx_ci_people where domain_uuid=%s and merged_into is null "
+                          "and lower(btrim(name))=lower(btrim(%s)) limit 1", (c["domain_uuid"], en))
+            if r:
+                return identity.root_of(pmap, r["uuid"])
+    except Exception:                        # noqa
+        pass
+    return None
+
+
+def extension_channel(conn, call):
+    """Stereo channel (0/1) clearly carrying the extension owner's voice profile, else None.
+    Compares both sides of the recording with that person's ready variants (all merged identities); needs a real match
+    (>= EXT_CHANNEL_MIN) and a clear gap over the other side (>= EXT_CHANNEL_GAP) so a stale profile cannot flip a call."""
+    if int(call.get("source_channels") or 0) != 2 or not _stereo_ok(call):
+        return None
+    d = call["domain_uuid"]
+    pmap = identity.root_map(conn, d)
+    root = _extension_owner_root(conn, call, pmap)
+    if not root:
+        return None
+    group = identity.group_uuids(pmap, root)
+    rows = q(conn, "select embedding from v_pbx_ci_voice_variants where domain_uuid=%s and person_uuid = any(%s::uuid[]) "
+                   "and status='ready' and embedding is not null", (d, group))
+    embs = [from_bytes(r["embedding"]) for r in rows]
+    if not embs:
+        return None
+    sims = []
+    for ch in (0, 1):
+        v = embed_call(call["source_path"], ch)
+        if v is None:
+            return None
+        sims.append(max(cosine(v, e) for e in embs))
+    best = 0 if sims[0] >= sims[1] else 1
+    sim, other = sims[best], sims[1 - best]
+    if sim >= 0.45 and sim - other >= 0.2:
+        return best, round(sim, 4), str(root)
+    return None
+
+
 def check(conn, call_uuid, force=False):
     """Compare the call audio (both stereo sides, the transcript's agent channel first) with every ready person voice profile in the domain.
     Stores the best candidate in v_pbx_ci_voice_checks. When the match passes the domain threshold the person attribution, transcript and
